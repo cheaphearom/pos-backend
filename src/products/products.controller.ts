@@ -12,7 +12,7 @@ import { CurrentPrincipal, Permission, Public, Roles, Scopes } from '../common/d
 import { Principal } from '../common/principal';
 import { BulkPriceDto, BulkUpsertProductsDto, CreateProductDto, ProductQueryDto, SetSizePricesDto, UpdateProductDto } from './products.dto';
 import { ProductsService } from './products.service';
-import { priceChangeLabel, PriceScheduleService, SchedulePriceDto } from './price-schedule';
+import { priceChangeLabel, priceChangeWhere, PriceScheduleService, SchedulePriceDto } from './price-schedule';
 import { metaOf, PriceHistoryService } from '../prices/price-history.module';
 
 export const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
@@ -156,7 +156,7 @@ export class ProductsController {
   @Post('bulk-price')
   @HttpCode(200)
   async bulkPrice(@CurrentPrincipal() p: Principal, @Body() dto: BulkPriceDto) {
-    const name = dto.scope === 'GROUP' && dto.groupId ? (await this.prisma.storeGroup.findUnique({ where: { id: dto.groupId }, select: { name: true } }))?.name : undefined;
+    const name = await priceChangeWhere(this.prisma, dto);
     const out = await this.products.bulkPrice(dto, true, metaOf(p, 'BULK', priceChangeLabel(dto, name)));
     const label = priceChangeLabel(dto, name);
     this.audit.add(p, {

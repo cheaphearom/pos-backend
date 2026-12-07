@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
+import { mergeOptions, PartnerSet, partnerPricesFor } from '../partners/partner-pricing';
 import { productOptionsFor } from '../modifiers/product-options';
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, Role } from '@prisma/client';
 import { ApprovalsService, AuditService } from '../audit/audit.module';
 import { changePoints, pointsForAmount, valueOfPoints } from '../customers/loyalty';
@@ -39,6 +40,7 @@ const receiptInclude = {
   items: { orderBy: { lineNo: 'asc' }, include: { promotion: { select: { id: true, name: true } } } },
   payments: true,
   refunds: { include: { items: true } },
+  partner: { select: { id: true, code: true, name: true } },
 } satisfies Prisma.SaleInclude;
 
 
@@ -115,7 +117,23 @@ export class SalesService {
     const store = await this.prisma.store.findUniqueOrThrow({ where: { id: dto.storeId } });
     if (!store.isActive) throw new BadRequestException('Store is inactive');
 
-    const { lines, usage, coupon, priced } = await this.buildPricing(dto, store, offlineAt);
+    // Delivery partner order: the partner's order number is required, and the partner pays (settled later).
+    const partner = dto.partnerId ? await this.prisma.deliveryPartner.findUnique({ where: { id: dto.partnerId }, select: { id: true, code: true, isActive: true } }) : null;
+    const partnerOrderNo = dto.partnerOrderNo?.trim() || undefined;
+    if (dto.partnerId) {
+      if (!partner) throw new BadRequestException('Delivery partner not found');
+      // an offline sale already happened: keep it even if the partner was turned off since
+      if (!partner.isActive && !offlineAt) throw new BadRequestException(`${partner.code} is turned off`);
+      if (!partnerOrderNo) throw new BadRequestException(`Enter the ${partner.code} order number`);
+      if (dto.onlineOrderId) throw new BadRequestException('An online order cannot be a delivery partner order');
+      if (!offlineAt) {
+        const dup = await this.prisma.sale.findFirst({ where: { partnerId: partner.id, partnerOrderNo: { equals: partnerOrderNo, mode: 'insensitive' }, status: { not: 'VOIDED' } }, select: { receiptNo: true } });
+        if (dup) throw new ConflictException(`${partner.code} order ${partnerOrderNo} is already on receipt ${dup.receiptNo}`);
+      }
+    }
+    if (!partner && dto.payments.some((x) => x.method === 'DELIVERY_PARTNER')) throw new BadRequestException('"Paid by partner" is only for delivery partner orders');
+
+    const { lines, usage, coupon, priced } = await this.buildPricing({ ...dto, partnerId: partner?.id }, store, offlineAt);
 
     // Cashier controls: a manual discount above the store's limit needs a manager PIN (promotions,
     // coupons and points do not count: they follow their own rules).
@@ -208,7 +226,9 @@ export class SalesService {
               cashierId: userId,
               customerId: dto.customerId,
               channel: dto.channel ?? (p.kind === 'api_key' ? 'API' : 'POS'),
-              orderType: dto.orderType ?? (store.hasKitchen ? 'TAKEAWAY' : 'RETAIL'),
+              orderType: partner ? 'DELIVERY' : dto.orderType ?? (store.hasKitchen ? 'TAKEAWAY' : 'RETAIL'),
+              partnerId: partner?.id,
+              partnerOrderNo: partner ? partnerOrderNo : undefined,
               tableNo: dto.tableNo,
               queueNo,
               kitchenStatus: store.hasKitchen ? 'NEW' : 'NONE',
@@ -355,8 +375,8 @@ export class SalesService {
    * `online` = only products available for online ordering.
    */
   private async buildPricing(
-    dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId' | 'discount' | 'discountPercent'>,
-    store: { taxRate: Prisma.Decimal },
+    dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId' | 'discount' | 'discountPercent' | 'partnerId'>,
+    store: { taxRate: Prisma.Decimal; groupId?: string | null },
     offlineAt?: Date,
     opts: { online?: boolean } = {},
   ) {
@@ -388,11 +408,13 @@ export class SalesService {
 
     // This store's own options per product (sizes with their price, the BROWN options a drink offers)
     const ownOptions = await productOptionsFor(this.prisma, dto.storeId, productIds);
+    // Delivery partner order: the partner's prices in the store's group (none: the walk-in price)
+    const partnerSets = dto.partnerId ? await partnerPricesFor(this.prisma, dto.partnerId, store.groupId ?? null, productIds) : new Map<string, PartnerSet>();
 
     const baseLines = dto.items.map((i) => {
       const prod = byId.get(i.productId)!;
       const allowed = (groupsByProduct.get(prod.id) ?? []).filter((g) => g.group.isActive);
-      const own = ownOptions.get(prod.id) ?? [];
+      const own = mergeOptions(ownOptions.get(prod.id) ?? [], partnerSets.get(prod.id)?.options);
       const chosen = (i.modifiers ?? []).map((id) => {
         const o = optionById.get(id);
         if (!o || !o.isActive) throw new BadRequestException(`Option ${id} is not available`);
@@ -407,7 +429,7 @@ export class SalesService {
         if (n > g.group.maxSelect) throw new BadRequestException(`Choose at most ${g.group.maxSelect} for ${g.group.name} (${prod.name})`);
       }
       const extra = chosen.reduce((t, o) => t.plus(o.priceDelta), D(0));
-      const unitPrice = (prod.inventory[0]?.priceOverride ?? prod.sellPrice).plus(extra);
+      const unitPrice = (partnerSets.get(prod.id)?.price ?? prod.inventory[0]?.priceOverride ?? prod.sellPrice).plus(extra);
       if (unitPrice.isNegative()) throw new BadRequestException(`Options make ${prod.name} cost less than zero`);
       const modifiers = chosen.map((o) => ({ id: o.id, group: o.group.name, option: o.name, price: o.priceDelta.toString() }));
       return { item: i, prod, unitPrice, modifiers };
@@ -479,6 +501,7 @@ export class SalesService {
       customerId: q.customerId,
       cashierId: q.cashierId,
       shiftId: q.shiftId,
+      partnerId: q.partnerId,
       createdAt: dateFilter(q.from, q.to),
       ...(q.offline && { tillId: { not: null }, offlineSeq: { not: null } }),
       ...(q.search && (await this.searchWhere(q.search.trim()))),
@@ -491,6 +514,7 @@ export class SalesService {
           store: { select: { code: true, name: true } },
           cashier: { select: { fullName: true } },
           customer: { select: { name: true, code: true } },
+          partner: { select: { code: true, name: true } },
         },
         ...pageArgs(q),
       }),

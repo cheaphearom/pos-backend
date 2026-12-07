@@ -8,7 +8,8 @@ import { BadRequestException, Body, ConflictException, Controller, Delete, Get, 
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Prisma, Role } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsNumber, IsOptional, IsString, IsUUID, Length, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { ArrayMaxSize, IsArray, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { AuditService } from '../audit/audit.module';
 import { CurrentPrincipal, Permission, Roles } from '../common/decorators';
 import { Principal } from '../common/principal';
@@ -17,6 +18,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { GroupPricingService } from './group-pricing.service';
 
 export class StoreGroupDto {
+  /** Short code, e.g. CITY, TOUR */
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @IsString() @Matches(/^[A-Z0-9][A-Z0-9_-]{0,19}$/, { message: 'Code: 1-20 letters or digits (A-Z, 0-9, - or _), e.g. CITY' })
+  code: string;
+
   @IsString() @Length(2, 80)
   name: string;
 
@@ -68,7 +74,7 @@ export class StoreGroupsController {
     const [groups, stores, oldPrices] = await Promise.all([
       this.prisma.storeGroup.findMany({
         orderBy: { name: 'asc' },
-        select: { id: true, name: true, note: true, createdAt: true, _count: { select: { prices: true } } },
+        select: { id: true, code: true, name: true, note: true, createdAt: true, _count: { select: { prices: true } } },
       }),
       this.prisma.store.findMany({ orderBy: { code: 'asc' }, select: { id: true, code: true, name: true, isActive: true, groupId: true } }),
       // stores without a group that still have old store prices (kept until the store is put in a group)
@@ -86,11 +92,11 @@ export class StoreGroupsController {
   @Post()
   async create(@CurrentPrincipal() p: Principal, @Body() dto: StoreGroupDto) {
     try {
-      const g = await this.prisma.storeGroup.create({ data: { name: dto.name.trim(), note: dto.note?.trim() || null } });
+      const g = await this.prisma.storeGroup.create({ data: { code: dto.code, name: dto.name.trim(), note: dto.note?.trim() || null } });
       this.audit.add(p, { action: 'STORE_GROUP_CREATED', entityType: 'store_group', entityId: g.name, summary: `Store group "${g.name}" created` });
       return g;
     } catch (e) {
-      if (isUnique(e)) throw new ConflictException(`A store group named "${dto.name}" already exists`);
+      if (isUnique(e)) throw new ConflictException(`A store group with the code ${dto.code} or the name "${dto.name}" already exists`);
       throw e;
     }
   }
@@ -100,11 +106,11 @@ export class StoreGroupsController {
   async update(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() dto: StoreGroupDto) {
     const before = await this.pricing.assertGroup(id);
     try {
-      const g = await this.prisma.storeGroup.update({ where: { id }, data: { name: dto.name.trim(), note: dto.note?.trim() || null } });
-      this.audit.add(p, { action: 'STORE_GROUP_CHANGED', entityType: 'store_group', entityId: g.name, summary: before.name === g.name ? `Store group "${g.name}" changed` : `Store group "${before.name}" renamed to "${g.name}"` });
+      const g = await this.prisma.storeGroup.update({ where: { id }, data: { code: dto.code, name: dto.name.trim(), note: dto.note?.trim() || null } });
+      this.audit.add(p, { action: 'STORE_GROUP_CHANGED', entityType: 'store_group', entityId: g.name, summary: before.name === g.name ? `Store group "${g.name}" (${g.code}) changed` : `Store group "${before.name}" renamed to "${g.name}" (${g.code})` });
       return g;
     } catch (e) {
-      if (isUnique(e)) throw new ConflictException(`A store group named "${dto.name}" already exists`);
+      if (isUnique(e)) throw new ConflictException(`A store group with the code ${dto.code} or the name "${dto.name}" already exists`);
       throw e;
     }
   }

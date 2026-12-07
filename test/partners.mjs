@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Chea Phearom. All rights reserved.
+// Proprietary and confidential: see the LICENSE file.
+// API test: delivery partners. Partner prices per store group, partner orders at the POS (order number, partner
+// prices, "Paid by partner"), the catalogue, bulk by partner and the partners report.
+// Needs the API on :3000 with seed data (PP01 in a group). Cleans up the partner it adds.
+const API = process.env.API_URL ?? 'http://localhost:3000/api/v1';
+let fails = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
+async function call(method, path, { token, body } = {}) {
+  const r = await fetch(API + path, { method, headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) }, body: body ? JSON.stringify(body) : undefined });
+  const t = await r.text(); let j; try { j = JSON.parse(t); } catch { j = t; }
+  return { s: r.status, j };
+}
+const login = async (email) => (await call('POST', '/auth/login', { body: { email, password: 'Password@123' } })).j.accessToken;
+const admin = await login('admin@pos.local');
+const mgr = await login('manager.pp@pos.local');
+const cashier = await login('cashier1@pos.local');
+const stores = (await call('GET', '/stores', { token: admin })).j;
+const pp01 = stores.find((s) => s.code === 'PP01');
+const groups = (await call('GET', '/store-groups', { token: admin })).j.groups;
+const group = groups.find((g) => g.stores.some((s) => s.id === pp01.id));
+ok(!!group && !!group.code, `PP01 is in "${group?.name}" (code ${group?.code})`);
+const water = (await call('GET', `/products/lookup?code=SKU-0001&storeId=${pp01.id}`, { token: admin })).j;
+const walkIn = Number(water.price);
+const tax = Number(pp01.taxRate ?? 0);
+const withTax = (n) => Math.round(n * (1 + tax) * 100) / 100;
+
+// 1. partners
+const code = 'TP' + Date.now().toString().slice(-5);
+ok((await call('POST', '/delivery-partners', { token: mgr, body: { code, name: 'Test ' + code } })).s === 403, 'a store manager cannot add partners');
+ok((await call('POST', '/delivery-partners', { token: admin, body: { code: 'bad code!', name: 'x' + code } })).s === 400, 'a code with spaces is refused');
+const partner = (await call('POST', '/delivery-partners', { token: admin, body: { code: code.toLowerCase(), name: 'Test ' + code } })).j;
+ok(partner.code === code && partner.isActive, `partner ${partner.code} added (code in capitals)`);
+ok((await call('POST', '/delivery-partners', { token: admin, body: { code, name: 'Other ' + code } })).s === 409, 'same code again is refused');
+ok((await call('GET', '/delivery-partners', { token: cashier })).j.some((p) => p.id === partner.id), 'the POS (a cashier) sees the partner list');
+
+// 2. partner price for the water in PP01's group
+const set = await call('PUT', `/delivery-partners/products/${water.id}`, { token: admin, body: { rows: [{ partnerId: partner.id, groupId: group.id, price: 1.35 }] } });
+ok(set.s === 200 && set.j.rows.some((r) => r.partnerId === partner.id && r.groupId === group.id && r.price === 1.35), 'partner price set: 1.35');
+const cat = (await call('GET', `/products/catalog?storeId=${pp01.id}`, { token: cashier })).j;
+const cw = cat.products.find((p) => p.id === water.id);
+ok(cat.partners.some((p) => p.id === partner.id), 'the catalogue lists the partners');
+ok(Number(cw.partnerPrices.find((x) => x.partnerId === partner.id)?.price) === 1.35, 'the catalogue has the partner price (offline POS)');
+ok(Number(cw.price) === walkIn, `walk-in price unchanged (${walkIn})`);
+
+// 3. a partner order
+const body = (extra) => ({ storeId: pp01.id, clientRef: crypto.randomUUID(), items: [{ productId: water.id, quantity: 2 }], partnerId: partner.id, payments: [{ method: 'DELIVERY_PARTNER', amount: withTax(2.7) }], ...extra });
+ok((await call('POST', '/sales', { token: cashier, body: body({}) })).s === 400, 'no order number: refused');
+const orderNo = 'G-' + Date.now().toString().slice(-6);
+const sale = await call('POST', '/sales', { token: cashier, body: body({ partnerOrderNo: orderNo }) });
+ok(sale.s === 201 || sale.s === 200, `partner order saved (${sale.j.receiptNo ?? sale.j.message})`);
+ok(Number(sale.j.items?.[0]?.unitPrice) === 1.35 && Number(sale.j.subtotal) === 2.7, `priced at the partner price: 2 × 1.35 = ${sale.j.subtotal}`);
+ok(sale.j.orderType === 'DELIVERY' && sale.j.partner?.code === code && sale.j.partnerOrderNo === orderNo, 'the sale keeps DELIVERY, the partner and its order number');
+ok((await call('POST', '/sales', { token: cashier, body: body({ partnerOrderNo: orderNo.toLowerCase() }) })).s === 409, 'the same order number twice is refused');
+ok((await call('POST', '/sales', { token: cashier, body: { storeId: pp01.id, items: [{ productId: water.id, quantity: 1 }], payments: [{ method: 'DELIVERY_PARTNER', amount: withTax(walkIn) }] } })).s === 400, '"Paid by partner" on a walk-in sale is refused');
+const walk = await call('POST', '/sales', { token: cashier, body: { storeId: pp01.id, items: [{ productId: water.id, quantity: 1 }], payments: [{ method: 'CASH', amount: 5 }] } });
+ok(Number(walk.j.subtotal) === walkIn, `a walk-in sale still uses the walk-in price (${walk.j.subtotal})`);
+const list = (await call('GET', `/sales?partnerId=${partner.id}`, { token: admin })).j;
+ok(list.meta?.total === 1 && list.data?.[0]?.partner?.code === code, 'the sales list filters by partner');
+
+// 4. bulk +10% for the partner in this group (1.35 -> 1.49 / rounded 1.50)
+const bulk = await call('POST', '/products/bulk-price', { token: admin, body: { productIds: [water.id], scope: 'PARTNER', partnerId: partner.id, groupId: group.id, change: { type: 'PERCENT', value: 10 }, round: 0.05 } });
+ok(bulk.s === 200 && bulk.j.rows[0].groups[0].before === 1.35 && bulk.j.rows[0].groups[0].after === 1.5, `bulk +10% for the partner: 1.35 -> ${bulk.j.rows?.[0]?.groups?.[0]?.after}`);
+const after = (await call('GET', `/delivery-partners/products/${water.id}`, { token: admin })).j;
+ok(after.rows.find((r) => r.partnerId === partner.id)?.price === 1.5, 'the partner price is now 1.50');
+ok(Number((await call('GET', `/products/lookup?code=SKU-0001&storeId=${pp01.id}`, { token: admin })).j.price) === walkIn, 'walk-in price still unchanged');
+
+// 5. the report: what the partner owes
+const today = new Date().toISOString().slice(0, 10);
+const rep = (await call('GET', `/reports/partners?from=${today}&to=${today}&storeId=${pp01.id}`, { token: admin })).j;
+const t = rep.totals?.find((x) => x.partner === code);
+ok(t && t.orders === 1 && t.owed === withTax(2.7), `partners report: ${t?.orders} order, owes ${t?.owed}`);
+
+// 6. turn off, cannot delete with sales; the audit log has the changes
+ok((await call('DELETE', `/delivery-partners/${partner.id}`, { token: admin })).s === 409, 'a partner with sales cannot be deleted');
+const off = await call('PATCH', `/delivery-partners/${partner.id}`, { token: admin, body: { isActive: false } });
+ok(off.j.isActive === false, 'partner turned off' + (off.s >= 400 ? ': ' + JSON.stringify(off.j) : ''));
+ok((await call('POST', '/sales', { token: cashier, body: body({ partnerOrderNo: orderNo + '2', payments: [{ method: 'DELIVERY_PARTNER', amount: 3 }] }) })).s === 400, 'a turned-off partner takes no new orders');
+const audit = (await call('GET', '/audit?limit=30', { token: admin })).j;
+const actions = (audit.data ?? audit).map((a) => a.action);
+ok(actions.includes('PARTNER_CREATED') && actions.includes('PARTNER_PRICES_CHANGED'), 'audit log: partner added, prices changed');
+
+// clean up: void the test sale so the partner can be deleted (keeps local data tidy)
+const v = await call('POST', `/sales/${sale.j.id}/void`, { token: admin, body: { reason: 'partner test' } });
+await call('POST', `/sales/${walk.j.id}/void`, { token: admin, body: { reason: 'partner test' } });
+if (v.s < 300) console.log('(test sales voided)');
+// its prices go too, so the turned-off test partner does not show on the product screen
+await call('PUT', `/delivery-partners/products/${water.id}`, { token: admin, body: { rows: [{ partnerId: partner.id, groupId: group.id, price: null }] } });
+console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
+process.exit(fails ? 1 : 0);

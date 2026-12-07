@@ -82,13 +82,13 @@ export class GroupPricingService {
       this.prisma.product.findUnique({ where: { id: productId }, select: { sellPrice: true } }),
       this.prisma.storeGroup.findMany({
         orderBy: { name: 'asc' },
-        select: { id: true, name: true, prices: { where: { productId }, select: { price: true } }, _count: { select: { stores: true } } },
+        select: { id: true, code: true, name: true, prices: { where: { productId }, select: { price: true } }, _count: { select: { stores: true } } },
       }),
     ]);
     if (!product) throw new NotFoundException('Product not found');
     return {
       normal: Number(product.sellPrice),
-      groups: groups.map((g) => ({ groupId: g.id, name: g.name, stores: g._count.stores, price: g.prices[0] ? Number(g.prices[0].price) : null })),
+      groups: groups.map((g) => ({ groupId: g.id, code: g.code, name: g.name, stores: g._count.stores, price: g.prices[0] ? Number(g.prices[0].price) : null })),
     };
   }
 
@@ -178,7 +178,7 @@ export class GroupPricingService {
   }
 
   async assertGroup(groupId: string) {
-    const g = await this.prisma.storeGroup.findUnique({ where: { id: groupId }, select: { id: true, name: true } });
+    const g = await this.prisma.storeGroup.findUnique({ where: { id: groupId }, select: { id: true, code: true, name: true } });
     if (!g) throw new BadRequestException('Store group not found');
     return g;
   }

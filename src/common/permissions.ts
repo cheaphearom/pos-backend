@@ -9,7 +9,7 @@
  */
 export const ADMIN_PERMISSIONS = {
   products: 'Products (new products, photos, normal prices, import)',
-  pricing: 'Store groups & group prices (groups, prices per group, size prices, bulk and scheduled price changes)',
+  pricing: 'Store groups, delivery partners & their prices (groups, partners, prices per group and partner, size prices, bulk and scheduled price changes)',
   catalogue: 'Categories, drink options & recipes',
   marketing: 'Promotions, coupons & gift vouchers',
   wallet: 'Create wallet cards',

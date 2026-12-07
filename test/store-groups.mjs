@@ -22,9 +22,12 @@ const pp02Group = [...start.groups].find((g) => g.stores.some((s) => s.id === pp
 
 ok((await call('GET', '/store-groups', { token: mgr })).s === 403, 'a store manager cannot open store groups');
 const name = 'Delivery partner ' + Date.now().toString().slice(-5);
-const g = (await call('POST', '/store-groups', { token: admin, body: { name } })).j;
-ok(!!g.id, `group "${name}" created`);
-ok((await call('POST', '/store-groups', { token: admin, body: { name } })).s === 409, 'same name again is refused');
+const code = 'T' + Date.now().toString().slice(-5);
+ok((await call('POST', '/store-groups', { token: admin, body: { name } })).s === 400, 'a group needs a code');
+const g = (await call('POST', '/store-groups', { token: admin, body: { code: code.toLowerCase(), name } })).j;
+ok(!!g.id && g.code === code, `group "${name}" created with the code ${g.code}`);
+ok((await call('POST', '/store-groups', { token: admin, body: { code: code + 'X', name } })).s === 409, 'same name again is refused');
+ok((await call('POST', '/store-groups', { token: admin, body: { code, name: name + ' 2' } })).s === 409, 'same code again is refused');
 
 // a group price, then PP02 joins: the group's price wins unless kept
 const set = await call('PUT', `/store-groups/products/${water.id}`, { token: admin, body: { groups: [{ groupId: g.id, price: 0.95 }] } });

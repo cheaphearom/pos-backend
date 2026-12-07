@@ -436,6 +436,35 @@ export class ReportsService {
   }
 
   /**
+   * Delivery partner orders per partner (and store): orders, sales after refunds, and how much the partner owes
+   * ("Paid by partner" payments, after refunds), so it can be checked against the partner's settlement.
+   */
+  async partners(p: Principal, q: ReportQueryDto) {
+    const { where, from, to } = this.scope(p, q);
+    const rows = await this.prisma.$queryRaw<any[]>`
+      SELECT dp.code, dp.name, st.code AS store,
+             count(*)::int AS orders,
+             sum(s.amount_due - s.refunded_total) AS net,
+             sum(s.refunded_total) AS refunded,
+             sum((SELECT coalesce(sum(pm.amount), 0) FROM payments pm WHERE pm.sale_id = s.id AND pm.method = 'DELIVERY_PARTNER')
+                 * CASE WHEN s.amount_due > 0 THEN (s.amount_due - s.refunded_total) / s.amount_due ELSE 0 END) AS owed
+        FROM sales s
+        JOIN delivery_partners dp ON dp.id = s.partner_id
+        JOIN stores st ON st.id = s.store_id
+       WHERE ${where} AND s.status <> 'VOIDED'
+       GROUP BY dp.code, dp.name, dp.sort_order, st.code
+       ORDER BY dp.sort_order, dp.name, st.code`;
+    const data = rows.map((r) => ({ partner: r.code, name: r.name, store: r.store, orders: r.orders, net: round2(num(r.net)), refunded: round2(num(r.refunded)), owed: round2(num(r.owed)) }));
+    const byPartner = new Map<string, { partner: string; name: string; orders: number; net: number; refunded: number; owed: number }>();
+    for (const r of data) {
+      const t = byPartner.get(r.partner) ?? { partner: r.partner, name: r.name, orders: 0, net: 0, refunded: 0, owed: 0 };
+      t.orders += r.orders; t.net = round2(t.net + r.net); t.refunded = round2(t.refunded + r.refunded); t.owed = round2(t.owed + r.owed);
+      byPartner.set(r.partner, t);
+    }
+    return { from, to, totals: [...byPartner.values()], data };
+  }
+
+  /**
    * Control: manual discounts, refunds and voids per cashier (from the audit log), who approved them, refunds as a
    * share of the cashier's sales, wrong manager PINs, and the latest events.
    */
@@ -685,6 +714,12 @@ export class ReportsController {
   @Get('order-types')
   orderTypes(@CurrentPrincipal() p: Principal, @Query() q: ReportQueryDto) {
     return this.reports.orderTypes(p, q);
+  }
+
+  /** Delivery partner orders per partner and store, and what each partner owes. */
+  @Get('partners')
+  partners(@CurrentPrincipal() p: Principal, @Query() q: ReportQueryDto) {
+    return this.reports.partners(p, q);
   }
 
   /** Discounts, refunds and voids per cashier, approvals, wrong PINs and the latest events. */
