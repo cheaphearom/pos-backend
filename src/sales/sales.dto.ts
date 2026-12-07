@@ -193,7 +193,7 @@ export class SaleQueryDto extends DateRangeQueryDto {
   @IsOptional() @IsUUID()
   shiftId?: string;
 
-  /** Receipt number (partial match), or an offline number: OFF-7K2F-0002, OFF-7K2F (one till), OFF (all offline) */
+  /** Receipt number or delivery partner order number (partial match), or an offline number: OFF-7K2F-0002, OFF-7K2F (one till), OFF (all offline) */
   @IsOptional() @IsString() @MaxLength(60)
   search?: string;
 

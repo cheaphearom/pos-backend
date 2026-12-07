@@ -435,17 +435,19 @@ model ProductPhoto {
 /// One product in one store: whether the store sells it, its stock level and optional own price.
 /// A store sells only the products that have a row here with isListed = true.
 model Inventory {
-  id            String    @id @default(uuid()) @db.Uuid
-  storeId       String    @map("store_id") @db.Uuid
-  productId     String    @map("product_id") @db.Uuid
-  quantity      Decimal   @default(0) @db.Decimal(14, 3)
-  reorderLevel  Decimal   @default(0) @map("reorder_level") @db.Decimal(14, 3)
-  priceOverride Decimal?  @map("price_override") @db.Decimal(14, 2)
+  id             String    @id @default(uuid()) @db.Uuid
+  storeId        String    @map("store_id") @db.Uuid
+  productId      String    @map("product_id") @db.Uuid
+  quantity       Decimal   @default(0) @db.Decimal(14, 3)
+  reorderLevel   Decimal   @default(0) @map("reorder_level") @db.Decimal(14, 3)
+  priceOverride  Decimal?  @map("price_override") @db.Decimal(14, 2)
   /// This store sells this product (shown on its POS, menu and product list). Turning it off keeps the stock.
-  isListed      Boolean   @default(true) @map("is_listed")
+  isListed       Boolean   @default(true) @map("is_listed")
+  /// Sold out for delivery partner orders only (kept for walk-in customers); set at the POS
+  partnerSoldOut Boolean   @default(false) @map("partner_sold_out")
   /// Last time this store sold the product (kept by checkout, for the Slow movers report)
-  lastSoldAt    DateTime? @map("last_sold_at")
-  updatedAt     DateTime  @updatedAt @map("updated_at")
+  lastSoldAt     DateTime? @map("last_sold_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
 
   store   Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)

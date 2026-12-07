@@ -27,6 +27,8 @@ const orderSelect = {
   id: true, receiptNo: true, queueNo: true, orderType: true, tableNo: true, channel: true, note: true,
   kitchenStatus: true, createdAt: true, kitchenStartedAt: true, readyAt: true, completedAt: true,
   customer: { select: { name: true } },
+  // delivery partner orders: READY = waiting for the rider, COMPLETED = picked up
+  partnerOrderNo: true, partner: { select: { code: true, name: true } },
   items: { orderBy: { lineNo: 'asc' }, select: { id: true, name: true, quantity: true, modifiers: true, note: true } },
 } satisfies Prisma.SaleSelect;
 
@@ -97,7 +99,7 @@ export class KitchenController {
     return this.kitchen.orders(p, storeId);
   }
 
-  /** Move an order: NEW → PREPARING → READY → COMPLETED (or CANCELLED). */
+  /** Move an order: NEW → PREPARING → READY → COMPLETED (or CANCELLED). Partner orders: READY = ready for the rider, COMPLETED = picked up. */
   @Post('kitchen/orders/:id/status')
   setStatus(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() dto: KitchenStatusDto) {
     return this.kitchen.setStatus(p, id, dto.status);

@@ -387,7 +387,7 @@ export class SalesService {
     const productIds = [...new Set(dto.items.map((i) => i.productId))];
     const products = await this.prisma.product.findMany({
       where: { id: { in: productIds } },
-      include: { inventory: { where: { storeId: dto.storeId }, select: { priceOverride: true, isListed: true } } },
+      include: { inventory: { where: { storeId: dto.storeId }, select: { priceOverride: true, isListed: true, partnerSoldOut: true } } },
     });
     const byId = new Map(products.map((x) => [x.id, x]));
     for (const id of productIds) {
@@ -397,6 +397,7 @@ export class SalesService {
       if (opts.online && !prod.onlineAvailable) throw new BadRequestException(`${prod.name} cannot be ordered online`);
       // A sale made offline has already happened at the till: keep it even if the store stopped selling the product since.
       if (!offlineAt && !prod.inventory[0]?.isListed) throw new BadRequestException(`${prod.name} is not sold in this store`);
+      if (dto.partnerId && !offlineAt && prod.inventory[0]?.partnerSoldOut) throw new BadRequestException(`${prod.name} is sold out for delivery partners in this store`);
     }
 
     // Drink options: check them against the product's option groups and add their prices.
@@ -539,7 +540,8 @@ export class SalesService {
    */
   private async searchWhere(text: string): Promise<Prisma.SaleWhereInput> {
     const m = /^OFF(?:-([0-9A-F]{1,4}))?(?:-0*(\d{1,9}))?-?$/i.exec(text.replace(/\s+/g, ''));
-    if (!m) return { receiptNo: { contains: text, mode: 'insensitive' } };
+    // a receipt number, or a delivery partner's order number (a partner complaint gives theirs)
+    if (!m) return { OR: [{ receiptNo: { contains: text, mode: 'insensitive' } }, { partnerOrderNo: { contains: text, mode: 'insensitive' } }] };
     const code = m[1]?.toUpperCase();
     const seq = m[2] ? Number(m[2]) : undefined;
     let tillIds: string[] | undefined;

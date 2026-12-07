@@ -2,7 +2,8 @@
 // Proprietary and confidential: see the LICENSE file.
 // API test: delivery partners. Partner prices per store group, partner orders at the POS (order number, partner
 // prices, "Paid by partner"), refunds through the partner, no promotions / coupons / points on partner orders, the catalogue, bulk by partner, the partners report,
-// commission and payouts (balance per partner).
+// commission and payouts (balance per partner), X/Z report lines per partner, search by order number, the rider pickup
+// on the kitchen screen and "sold out for delivery partners".
 // Needs the API on :3000 with seed data (PP01 in a group). Cleans up the partner it adds.
 const API = process.env.API_URL ?? 'http://localhost:3000/api/v1';
 let fails = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
@@ -123,6 +124,38 @@ ok(Array.isArray(pl) && pl.length === 1 && pl[0].id === po.j.id, 'the payouts li
 ok((await call('DELETE', `/delivery-partners/payouts/${po.j.id}`, { token: admin })).s < 300 && (await bal()).paid === 0, 'a payout recorded by mistake can be deleted');
 const pa = ((await call('GET', '/audit?limit=30', { token: admin })).j.data ?? []).map((a) => a.action);
 ok(pa.includes('PARTNER_PAYOUT_RECORDED') && pa.includes('PARTNER_PAYOUT_DELETED'), 'audit log: payout recorded, payout deleted');
+
+// 5d. at the till: X/Z report lines per partner, find by order number, rider pickup, sold out for partners
+const zp = (await call('GET', `/z-reports/preview?storeId=${pp01.id}`, { token: admin })).j;
+const zl = zp.partners?.find((x) => x.code === code);
+ok(zl && zl.count >= 1 && zl.amount >= withTax(2.7) && zl.refunded >= Number(rf.j.amount) && Math.abs(zl.net - (zl.amount - zl.refunded)) < 0.011, `Z report: ${code} ${zl?.count} order(s) ${zl?.amount}, refunds ${zl?.refunded}`);
+if (sale.j.shiftId) {
+  const xr = (await call('GET', `/shifts/${sale.j.shiftId}/x-report`, { token: admin })).j;
+  ok(xr.partners?.some((x) => x.code === code && x.count >= 1), `X report of the shift lists ${code}`);
+}
+const found = (await call('GET', `/sales?storeId=${pp01.id}&search=${encodeURIComponent(orderNo.toLowerCase())}`, { token: cashier })).j;
+ok(found.data?.some((x) => x.id === sale.j.id), `a cashier finds the sale by the partner's order number (${orderNo})`);
+const kq = (await call('GET', `/kitchen/orders?storeId=${pp01.id}`, { token: cashier })).j;
+const ko = kq.orders?.find((o) => o.id === sale.j.id);
+ok(ko && ko.partner?.code === code && ko.partnerOrderNo === orderNo, 'the kitchen screen gets the partner and its order number');
+if (ko) {
+  for (const st of ko.kitchenStatus === 'NEW' ? ['PREPARING', 'READY'] : ko.kitchenStatus === 'PREPARING' ? ['READY'] : []) await call('POST', `/kitchen/orders/${ko.id}/status`, { token: cashier, body: { status: st } });
+  const picked = await call('POST', `/kitchen/orders/${ko.id}/status`, { token: cashier, body: { status: 'COMPLETED' } });
+  ok(picked.s < 300 && picked.j.kitchenStatus === 'COMPLETED' && !!picked.j.readyAt && !!picked.j.completedAt, 'ready for the rider, then picked up (times kept)');
+}
+ok((await call('PUT', '/products/partner-sold-out', { token: cashier, body: { storeId: pp01.id, productId: crypto.randomUUID(), soldOut: true } })).s === 404, 'sold out: a product the store does not sell is refused');
+const so = await call('PUT', '/products/partner-sold-out', { token: cashier, body: { storeId: pp01.id, productId: water.id, soldOut: true } });
+ok(so.s === 200 && so.j.soldOut === true, 'a cashier marks the water sold out for delivery partners');
+ok((await call('GET', `/products/partner-sold-out?storeId=${pp01.id}`, { token: cashier })).j.some((x) => x.id === water.id), 'the sold-out list has it');
+ok((await call('GET', `/products/catalog?storeId=${pp01.id}`, { token: cashier })).j.products.find((x) => x.id === water.id)?.partnerSoldOut === true, 'the POS catalogue says partnerSoldOut');
+const sp = await call('POST', '/sales', { token: cashier, body: body({ partnerOrderNo: orderNo + 'S' }) });
+ok(sp.s === 400 && /sold out for delivery partners/.test(sp.j.message), 'a partner order with it is refused' + (sp.s === 400 ? `: "${sp.j.message}"` : ` (${sp.s})`));
+const sw = await call('POST', '/sales', { token: cashier, body: { storeId: pp01.id, items: [{ productId: water.id, quantity: 1 }], payments: [{ method: 'CASH', amount: 5 }] } });
+ok(sw.s < 300, 'walk-in customers can still buy it');
+if (sw.s < 300) await call('POST', `/sales/${sw.j.id}/void`, { token: admin, body: { reason: 'partner test' } });
+await call('PUT', '/products/partner-sold-out', { token: cashier, body: { storeId: pp01.id, productId: water.id, soldOut: false } });
+ok((await call('GET', `/products/catalog?storeId=${pp01.id}`, { token: cashier })).j.products.find((x) => x.id === water.id)?.partnerSoldOut === false, 'back on delivery orders');
+ok(((await call('GET', '/audit?limit=40', { token: admin })).j.data ?? []).some((a) => a.action === 'PARTNER_SOLD_OUT'), 'audit log: sold out for partners');
 
 // 6. turn off, cannot delete with sales; the audit log has the changes
 ok((await call('DELETE', `/delivery-partners/${partner.id}`, { token: admin })).s === 409, 'a partner with sales cannot be deleted');
