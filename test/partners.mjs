@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
 // API test: delivery partners. Partner prices per store group, partner orders at the POS (order number, partner
-// prices, "Paid by partner"), refunds through the partner, the catalogue, bulk by partner and the partners report.
+// prices, "Paid by partner"), refunds through the partner, no promotions / coupons / points on partner orders, the catalogue, bulk by partner and the partners report.
 // Needs the API on :3000 with seed data (PP01 in a group). Cleans up the partner it adds.
 const API = process.env.API_URL ?? 'http://localhost:3000/api/v1';
 let fails = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
@@ -51,11 +51,27 @@ ok(sale.s === 201 || sale.s === 200, `partner order saved (${sale.j.receiptNo ??
 ok(Number(sale.j.items?.[0]?.unitPrice) === 1.35 && Number(sale.j.subtotal) === 2.7, `priced at the partner price: 2 × 1.35 = ${sale.j.subtotal}`);
 ok(sale.j.orderType === 'DELIVERY' && sale.j.partner?.code === code && sale.j.partnerOrderNo === orderNo, 'the sale keeps DELIVERY, the partner and its order number');
 ok((await call('POST', '/sales', { token: cashier, body: body({ partnerOrderNo: orderNo.toLowerCase() }) })).s === 409, 'the same order number twice is refused');
+
+// 3b. no promotions, coupons or member points on partner orders (the partner sets the price)
+const promo = (await call('POST', '/promotions', { token: admin, body: { name: 'Partner test 50%', type: 'PERCENT_OFF', value: 50, productIds: [water.id], storeIds: [pp01.id] } })).j;
+const mem = (await call('GET', '/customers/lookup?code=012345678', { token: cashier })).j;
+const pts0 = mem.points;
+const ps = await call('POST', '/sales', { token: cashier, body: body({ partnerOrderNo: orderNo + 'P', customerId: mem.id }) });
+ok(ps.s < 300 && Number(ps.j.discountTotal) === 0 && Number(ps.j.subtotal) === 2.7, `a 50% promotion is not applied to the partner order (discount ${ps.j.discountTotal ?? ps.j.message})`);
+ok(ps.s < 300 && ps.j.pointsEarned === 0 && (await call('GET', '/customers/lookup?code=012345678', { token: cashier })).j.points === pts0, 'the member earns no points on a partner order');
+const wp = await call('POST', '/sales', { token: cashier, body: { storeId: pp01.id, items: [{ productId: water.id, quantity: 2 }], payments: [{ method: 'CASH', amount: 5 }] } });
+ok(wp.s < 300 && Number(wp.j.discountTotal) > 0, `the promotion still applies to walk-in sales (discount ${wp.j.discountTotal})`);
+ok((await call('POST', '/sales', { token: cashier, body: body({ partnerOrderNo: orderNo + 'C', couponCode: 'WELCOME10' }) })).s === 400, 'a coupon is refused on a partner order');
+const rp = await call('POST', '/sales', { token: cashier, body: body({ partnerOrderNo: orderNo + 'R', customerId: mem.id, redeemPoints: 10 }) });
+ok(rp.s === 400, 'points cannot be used on a partner order' + (rp.s === 400 ? `: "${rp.j.message}"` : ` (${rp.s})`));
+await call('DELETE', `/promotions/${promo.id}`, { token: admin });
+await call('POST', `/sales/${wp.j.id}/void`, { token: admin, body: { reason: 'partner test' } });
+await call('POST', `/sales/${ps.j.id}/void`, { token: admin, body: { reason: 'partner test' } });
 ok((await call('POST', '/sales', { token: cashier, body: { storeId: pp01.id, items: [{ productId: water.id, quantity: 1 }], payments: [{ method: 'DELIVERY_PARTNER', amount: withTax(walkIn) }] } })).s === 400, '"Paid by partner" on a walk-in sale is refused');
 const walk = await call('POST', '/sales', { token: cashier, body: { storeId: pp01.id, items: [{ productId: water.id, quantity: 1 }], payments: [{ method: 'CASH', amount: 5 }] } });
 ok(Number(walk.j.subtotal) === walkIn, `a walk-in sale still uses the walk-in price (${walk.j.subtotal})`);
 const list = (await call('GET', `/sales?partnerId=${partner.id}`, { token: admin })).j;
-ok(list.meta?.total === 1 && list.data?.[0]?.partner?.code === code, 'the sales list filters by partner');
+ok(list.meta?.total >= 1 && list.data.every((x) => x.partner?.code === code) && list.data.some((x) => x.id === sale.j.id), `the sales list filters by partner (${list.meta?.total} sales, all ${code})`);
 
 // 4. bulk +10% for the partner in this group (1.35 -> 1.49 / rounded 1.50)
 const bulk = await call('POST', '/products/bulk-price', { token: admin, body: { productIds: [water.id], scope: 'PARTNER', partnerId: partner.id, groupId: group.id, change: { type: 'PERCENT', value: 10 }, round: 0.05 } });
