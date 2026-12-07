@@ -178,6 +178,9 @@ Orders from delivery partners (Grab, foodpanda, Nham24…) are entered at the PO
   partner is refused, except for sales synced from an offline till). The API prices it with the partner's prices
   and saves it as order type `DELIVERY`. It is paid with the method `DELIVERY_PARTNER` ("Paid by partner"): the
   partner settles later, so it is not counted in the shift's cash. That method is refused on walk-in sales.
+- **Refunds** of a partner order go through the partner: the refund method is `DELIVERY_PARTNER` (the default for
+  those sales), so no cash leaves the drawer; cash or any other method is refused, and `DELIVERY_PARTNER` is refused
+  on walk-in refunds. Voids give back the way the sale was paid, as before.
 - The POS catalogue (`GET /products/catalog`) includes the partner list and each product's partner prices in the
   store's group, so offline tills price partner orders too.
 - Bulk and scheduled price changes accept `scope: "PARTNER"` with `partnerId` and `groupId`.
