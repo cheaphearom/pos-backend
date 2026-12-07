@@ -211,20 +211,42 @@ model GroupOption {
 /// A delivery partner (Grab, foodpanda, Nham24...) whose orders the cashier enters at the POS. Its prices can differ
 /// from the walk-in prices, per store group. All stores take all active partners.
 model DeliveryPartner {
-  id        String   @id @default(uuid()) @db.Uuid
+  id                String   @id @default(uuid()) @db.Uuid
   /// Short code, e.g. GRAB, FOODPANDA
-  code      String   @unique @db.VarChar(20)
-  name      String   @unique @db.VarChar(80)
-  isActive  Boolean  @default(true) @map("is_active")
-  sortOrder Int      @default(0) @map("sort_order")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  code              String   @unique @db.VarChar(20)
+  name              String   @unique @db.VarChar(80)
+  isActive          Boolean  @default(true) @map("is_active")
+  sortOrder         Int      @default(0) @map("sort_order")
+  /// The partner's commission: % of the "Paid by partner" amount (order total incl. tax, after refunds)
+  commissionPercent Decimal  @default(0) @map("commission_percent") @db.Decimal(5, 2)
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
 
   prices  PartnerPrice[]
   options PartnerOption[]
   sales   Sale[]
+  payouts PartnerPayout[]
 
   @@map("delivery_partners")
+}
+
+/// Money a delivery partner paid to head office (one balance per partner, all stores)
+model PartnerPayout {
+  id          String   @id @default(uuid()) @db.Uuid
+  partnerId   String   @map("partner_id") @db.Uuid
+  amount      Decimal  @db.Decimal(14, 2)
+  paidOn      DateTime @map("paid_on") @db.Date
+  /// Bank transfer / settlement reference
+  reference   String?  @db.VarChar(60)
+  note        String?  @db.VarChar(200)
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  partner   DeliveryPartner @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+  createdBy User?           @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([partnerId, paidOn])
+  @@map("partner_payouts")
 }
 
 /// A product's price for one delivery partner in one store group. None: the group's walk-in price.
@@ -284,11 +306,12 @@ model User {
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
-  stores        StoreUser[]
-  refreshTokens RefreshToken[]
-  sales         Sale[]
-  shifts        Shift[]
-  refunds       Refund[]
+  stores         StoreUser[]
+  refreshTokens  RefreshToken[]
+  sales          Sale[]
+  shifts         Shift[]
+  refunds        Refund[]
+  partnerPayouts PartnerPayout[]
 
   @@map("users")
 }
@@ -562,47 +585,49 @@ model Shift {
 }
 
 model Sale {
-  id               String        @id @default(uuid()) @db.Uuid
-  receiptNo        String        @unique @map("receipt_no") @db.VarChar(40)
-  clientRef        String?       @unique @map("client_ref") @db.VarChar(64) // idempotency key (offline sync / integrations)
+  id                   String        @id @default(uuid()) @db.Uuid
+  receiptNo            String        @unique @map("receipt_no") @db.VarChar(40)
+  clientRef            String?       @unique @map("client_ref") @db.VarChar(64) // idempotency key (offline sync / integrations)
   /// Offline sales: the till (POS computer) that made it, and its offline number there (OFF-<till>-0001…)
-  tillId           String?       @map("till_id") @db.Uuid
-  offlineSeq       Int?          @map("offline_seq")
-  storeId          String        @map("store_id") @db.Uuid
-  shiftId          String?       @map("shift_id") @db.Uuid
-  cashierId        String?       @map("cashier_id") @db.Uuid // null when created by an integration
-  customerId       String?       @map("customer_id") @db.Uuid
-  channel          String        @default("POS") @db.VarChar(20) // POS, ONLINE, API...
-  orderType        OrderType     @default(RETAIL) @map("order_type")
-  tableNo          String?       @map("table_no") @db.VarChar(20)
-  queueNo          String?       @map("queue_no") @db.VarChar(10) // A001.. per store per day (café mode)
-  kitchenStatus    KitchenStatus @default(NONE) @map("kitchen_status")
-  kitchenStartedAt DateTime?     @map("kitchen_started_at")
-  readyAt          DateTime?     @map("ready_at")
-  completedAt      DateTime?     @map("completed_at")
-  status           SaleStatus    @default(COMPLETED)
-  subtotal         Decimal       @db.Decimal(14, 2) // before discounts & tax
-  discountTotal    Decimal       @default(0) @map("discount_total") @db.Decimal(14, 2)
-  taxTotal         Decimal       @default(0) @map("tax_total") @db.Decimal(14, 2)
-  total            Decimal       @db.Decimal(14, 2) // subtotal - discount + tax
-  pointsRedeemed   Int           @default(0) @map("points_redeemed")
-  pointsDiscount   Decimal       @default(0) @map("points_discount") @db.Decimal(14, 2)
-  amountDue        Decimal       @map("amount_due") @db.Decimal(14, 2) // total - pointsDiscount
-  amountPaid       Decimal       @map("amount_paid") @db.Decimal(14, 2)
-  changeDue        Decimal       @default(0) @map("change_due") @db.Decimal(14, 2)
+  tillId               String?       @map("till_id") @db.Uuid
+  offlineSeq           Int?          @map("offline_seq")
+  storeId              String        @map("store_id") @db.Uuid
+  shiftId              String?       @map("shift_id") @db.Uuid
+  cashierId            String?       @map("cashier_id") @db.Uuid // null when created by an integration
+  customerId           String?       @map("customer_id") @db.Uuid
+  channel              String        @default("POS") @db.VarChar(20) // POS, ONLINE, API...
+  orderType            OrderType     @default(RETAIL) @map("order_type")
+  tableNo              String?       @map("table_no") @db.VarChar(20)
+  queueNo              String?       @map("queue_no") @db.VarChar(10) // A001.. per store per day (café mode)
+  kitchenStatus        KitchenStatus @default(NONE) @map("kitchen_status")
+  kitchenStartedAt     DateTime?     @map("kitchen_started_at")
+  readyAt              DateTime?     @map("ready_at")
+  completedAt          DateTime?     @map("completed_at")
+  status               SaleStatus    @default(COMPLETED)
+  subtotal             Decimal       @db.Decimal(14, 2) // before discounts & tax
+  discountTotal        Decimal       @default(0) @map("discount_total") @db.Decimal(14, 2)
+  taxTotal             Decimal       @default(0) @map("tax_total") @db.Decimal(14, 2)
+  total                Decimal       @db.Decimal(14, 2) // subtotal - discount + tax
+  pointsRedeemed       Int           @default(0) @map("points_redeemed")
+  pointsDiscount       Decimal       @default(0) @map("points_discount") @db.Decimal(14, 2)
+  amountDue            Decimal       @map("amount_due") @db.Decimal(14, 2) // total - pointsDiscount
+  amountPaid           Decimal       @map("amount_paid") @db.Decimal(14, 2)
+  changeDue            Decimal       @default(0) @map("change_due") @db.Decimal(14, 2)
   /// How the change was given: dollars + riel (riel rounded to 100)
-  changeUsd        Decimal       @default(0) @map("change_usd") @db.Decimal(14, 2)
-  changeKhr        Int           @default(0) @map("change_khr")
-  pointsEarned     Int           @default(0) @map("points_earned")
-  couponCodeId     String?       @map("coupon_code_id") @db.Uuid
-  couponDiscount   Decimal       @default(0) @map("coupon_discount") @db.Decimal(14, 2)
-  couponName       String?       @map("coupon_name") @db.VarChar(100) // snapshot for the receipt
-  refundedTotal    Decimal       @default(0) @map("refunded_total") @db.Decimal(14, 2)
-  note             String?
+  changeUsd            Decimal       @default(0) @map("change_usd") @db.Decimal(14, 2)
+  changeKhr            Int           @default(0) @map("change_khr")
+  pointsEarned         Int           @default(0) @map("points_earned")
+  couponCodeId         String?       @map("coupon_code_id") @db.Uuid
+  couponDiscount       Decimal       @default(0) @map("coupon_discount") @db.Decimal(14, 2)
+  couponName           String?       @map("coupon_name") @db.VarChar(100) // snapshot for the receipt
+  refundedTotal        Decimal       @default(0) @map("refunded_total") @db.Decimal(14, 2)
+  note                 String?
   /// Delivery partner order (Grab, foodpanda...): the partner and its order number
-  partnerId        String?       @map("partner_id") @db.Uuid
-  partnerOrderNo   String?       @map("partner_order_no") @db.VarChar(40)
-  createdAt        DateTime      @default(now()) @map("created_at")
+  partnerId            String?       @map("partner_id") @db.Uuid
+  partnerOrderNo       String?       @map("partner_order_no") @db.VarChar(40)
+  /// The partner's commission % when the order was made (null on orders before commissions: the partner's current %)
+  partnerCommissionPct Decimal?      @map("partner_commission_pct") @db.Decimal(5, 2)
+  createdAt            DateTime      @default(now()) @map("created_at")
 
   store    Store            @relation(fields: [storeId], references: [id])
   shift    Shift?           @relation(fields: [shiftId], references: [id])

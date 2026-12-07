@@ -187,11 +187,22 @@ Orders from delivery partners (Grab, foodpanda, Nham24…) are entered at the PO
 - The POS catalogue (`GET /products/catalog`) includes the partner list and each product's partner prices in the
   store's group, so offline tills price partner orders too.
 - Bulk and scheduled price changes accept `scope: "PARTNER"` with `partnerId` and `groupId`.
-- `GET /sales?partnerId=…` lists one partner's orders; `GET /reports/partners` gives orders, net sales and what each
-  partner owes (paid by partner, after refunds), per store.
-- Changes are in the audit log (`PARTNER_*`). Partner price changes are not in the store price history.
+- `GET /sales?partnerId=…` lists one partner's orders; `GET /reports/partners` gives orders, net sales, what each
+  partner owes (paid by partner, after refunds), its `commission` and the `netDue` (owed − commission), per store.
+- **Commission and payouts.** A partner has a `commissionPercent` (0–100, set with `POST`/`PATCH`): the % of the
+  "Paid by partner" amount (order total incl. tax, after refunds) the partner keeps. Each partner order saves the %
+  of that moment (`sales.partner_commission_pct`), so a new % applies to new orders only; orders made before
+  commissions existed use the partner's current %. The partner pays head office, so there is **one balance per
+  partner, all stores together**:
+  - `GET /delivery-partners/balances`: per partner, all time: `owed`, `commission`, `netDue`, `paid`,
+    `balance` (= netDue − paid; below 0 = paid too much), `payouts` and `lastPaidOn`. Voided sales are left out.
+  - `GET/POST /delivery-partners/{id}/payouts` (`{ "amount", "paidOn": "YYYY-MM-DD", "reference"?, "note"? }`; not
+    in the future) and `DELETE /delivery-partners/payouts/{payoutId}` for one recorded by mistake.
+  - The commission and the balances are not in `GET /delivery-partners` (open to the POS). A partner with payouts
+    cannot be deleted.
+- Changes are in the audit log (`PARTNER_*`, including `PARTNER_PAYOUT_RECORDED` / `PARTNER_PAYOUT_DELETED`). Partner price changes are not in the store price history.
 
-Managing store groups, partners and their prices needs a super admin, or an admin with the `pricing` permission.
+Managing store groups, partners, their prices, commissions and payouts needs a super admin, or an admin with the `pricing` permission.
 
 ## Rules shared with the frontend
 

@@ -118,7 +118,7 @@ export class SalesService {
     if (!store.isActive) throw new BadRequestException('Store is inactive');
 
     // Delivery partner order: the partner's order number is required, and the partner pays (settled later).
-    const partner = dto.partnerId ? await this.prisma.deliveryPartner.findUnique({ where: { id: dto.partnerId }, select: { id: true, code: true, isActive: true } }) : null;
+    const partner = dto.partnerId ? await this.prisma.deliveryPartner.findUnique({ where: { id: dto.partnerId }, select: { id: true, code: true, isActive: true, commissionPercent: true } }) : null;
     const partnerOrderNo = dto.partnerOrderNo?.trim() || undefined;
     if (dto.partnerId) {
       if (!partner) throw new BadRequestException('Delivery partner not found');
@@ -230,6 +230,7 @@ export class SalesService {
               orderType: partner ? 'DELIVERY' : dto.orderType ?? (store.hasKitchen ? 'TAKEAWAY' : 'RETAIL'),
               partnerId: partner?.id,
               partnerOrderNo: partner ? partnerOrderNo : undefined,
+              partnerCommissionPct: partner?.commissionPercent, // the commission % at the time of the order
               tableNo: dto.tableNo,
               queueNo,
               kitchenStatus: store.hasKitchen ? 'NEW' : 'NONE',

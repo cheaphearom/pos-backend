@@ -3,13 +3,15 @@
 /**
  * Delivery partners (Grab, foodpanda, Nham24...): their orders are entered at the POS with the partner's order
  * number, priced with the partner's prices (per store group) and paid by the partner, who settles later.
- * Managing partners and their prices: super admins, and admins a super admin allowed "pricing".
+ * Each partner keeps a commission (% of what it pays); head office records the partner's payouts and sees one
+ * balance per partner, all stores together.
+ * Managing partners, their prices, commissions and payouts: super admins, and admins a super admin allowed "pricing".
  */
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, Module, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Prisma, Role } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsBoolean, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, Min, ValidateIf, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { AuditService } from '../audit/audit.module';
 import { CurrentPrincipal, Permission, Roles } from '../common/decorators';
 import { Principal } from '../common/principal';
@@ -17,6 +19,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ProductsModule } from '../products/products.module';
 import { ProductsService } from '../products/products.service';
 import { writePartnerPrices } from './partner-pricing';
+import { COMMISSION_SQL, OWED_SQL } from './settlement';
 
 const upper = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().toUpperCase() : value);
 export const CODE_RULE = /^[A-Z0-9][A-Z0-9_-]{0,19}$/;
@@ -34,6 +37,10 @@ export class PartnerDto {
 
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(9999)
   sortOrder?: number;
+
+  /** % of the "Paid by partner" amount (order total incl. tax) the partner keeps */
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100)
+  commissionPercent?: number;
 }
 
 export class UpdatePartnerDto {
@@ -48,6 +55,26 @@ export class UpdatePartnerDto {
 
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(9999)
   sortOrder?: number;
+
+  /** % of the "Paid by partner" amount (order total incl. tax) the partner keeps */
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100)
+  commissionPercent?: number;
+}
+
+export class PayoutDto {
+  /** What the partner paid to head office */
+  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(100_000_000)
+  amount: number;
+
+  /** The day the money arrived, YYYY-MM-DD */
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'paidOn: a date, YYYY-MM-DD' })
+  paidOn: string;
+
+  @IsOptional() @IsString() @MaxLength(60)
+  reference?: string;
+
+  @IsOptional() @IsString() @MaxLength(200)
+  note?: string;
 }
 
 export class PartnerSizePriceDto {
@@ -83,6 +110,14 @@ export class SetPartnerPricesDto {
 const isUnique = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const partnerSelect = { id: true, code: true, name: true, isActive: true, sortOrder: true } as const;
+/** Finance fields: only on the pricing endpoints (the partner list is open to the POS) */
+const adminSelect = { ...partnerSelect, commissionPercent: true } as const;
+const payoutSelect = { id: true, amount: true, paidOn: true, reference: true, note: true, createdAt: true, createdBy: { select: { fullName: true } } } as const;
+const money = (n: unknown) => r2(Number(n ?? 0));
+const day = (d: Date) => d.toISOString().slice(0, 10);
+const payoutOut = (x: Prisma.PartnerPayoutGetPayload<{ select: typeof payoutSelect }>) => ({
+  id: x.id, amount: money(x.amount), paidOn: day(x.paidOn), reference: x.reference, note: x.note, createdAt: x.createdAt, createdBy: x.createdBy?.fullName ?? null,
+});
 
 @ApiTags('Delivery partners')
 @ApiBearerAuth()
@@ -105,9 +140,9 @@ export class PartnersController {
   @Post()
   async create(@CurrentPrincipal() p: Principal, @Body() dto: PartnerDto) {
     try {
-      const row = await this.prisma.deliveryPartner.create({ data: { code: dto.code, name: dto.name.trim(), isActive: dto.isActive ?? true, sortOrder: dto.sortOrder ?? 0 }, select: partnerSelect });
-      this.audit.add(p, { action: 'PARTNER_CREATED', entityType: 'delivery_partner', entityId: row.code, summary: `Delivery partner ${row.code} "${row.name}" added` });
-      return row;
+      const row = await this.prisma.deliveryPartner.create({ data: { code: dto.code, name: dto.name.trim(), isActive: dto.isActive ?? true, sortOrder: dto.sortOrder ?? 0, commissionPercent: dto.commissionPercent ?? 0 }, select: adminSelect });
+      this.audit.add(p, { action: 'PARTNER_CREATED', entityType: 'delivery_partner', entityId: row.code, summary: `Delivery partner ${row.code} "${row.name}" added${dto.commissionPercent ? `, commission ${dto.commissionPercent}%` : ''}` });
+      return { ...row, commissionPercent: Number(row.commissionPercent) };
     } catch (e) {
       if (isUnique(e)) throw new ConflictException('A delivery partner with that code or name already exists');
       throw e;
@@ -119,16 +154,17 @@ export class PartnersController {
   async update(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdatePartnerDto) {
     const before = await this.find(id);
     try {
-      const row = await this.prisma.deliveryPartner.update({ where: { id }, data: { ...dto, name: dto.name?.trim() }, select: partnerSelect });
+      const row = await this.prisma.deliveryPartner.update({ where: { id }, data: { ...dto, name: dto.name?.trim() }, select: adminSelect });
       const what = [
         before.code !== row.code && `code ${before.code} → ${row.code}`,
         before.name !== row.name && `renamed "${before.name}" → "${row.name}"`,
         before.isActive !== row.isActive && (row.isActive ? 'turned on' : 'turned off'),
         before.sortOrder !== row.sortOrder && `order ${row.sortOrder}`,
+        Number(before.commissionPercent) !== Number(row.commissionPercent) && `commission ${Number(before.commissionPercent)}% → ${Number(row.commissionPercent)}%`,
       ].filter(Boolean).join(', ');
       this.audit.add(p, { action: 'PARTNER_CHANGED', entityType: 'delivery_partner', entityId: row.code, summary: `Delivery partner ${row.code}: ${what || 'saved'}` });
       // the POS catalogue carries the partner list: products are not touched, the list is sent on every sync
-      return row;
+      return { ...row, commissionPercent: Number(row.commissionPercent) };
     } catch (e) {
       if (isUnique(e)) throw new ConflictException('A delivery partner with that code or name already exists');
       throw e;
@@ -141,12 +177,86 @@ export class PartnersController {
   async remove(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string) {
     const row = await this.find(id);
     if (await this.prisma.sale.count({ where: { partnerId: id } })) throw new ConflictException(`${row.code} has sales: turn it off instead of deleting it`);
+    if (await this.prisma.partnerPayout.count({ where: { partnerId: id } })) throw new ConflictException(`${row.code} has payouts: turn it off instead of deleting it`);
     const productIds = (await this.prisma.partnerPrice.findMany({ where: { partnerId: id }, select: { productId: true } })).map((r) => r.productId);
     await this.prisma.$transaction(async (tx) => {
       await tx.deliveryPartner.delete({ where: { id } });
       if (productIds.length) await tx.product.updateMany({ where: { id: { in: productIds } }, data: { updatedAt: new Date() } });
     });
     this.audit.add(p, { action: 'PARTNER_DELETED', entityType: 'delivery_partner', entityId: row.code, summary: `Delivery partner ${row.code} "${row.name}" deleted` });
+    return { deleted: true };
+  }
+
+  /**
+   * Settlement with head office, per partner over all stores and all time (voided orders left out):
+   * owed = "Paid by partner" amounts after refunds, commission = the partner's %, netDue = owed - commission,
+   * paid = payouts recorded, balance = netDue - paid (what the partner still has to pay; below 0 = paid too much).
+   */
+  @Roles(Role.SUPER_ADMIN) @Permission('pricing')
+  @Get('balances')
+  async balances() {
+    const rows = await this.prisma.$queryRaw<any[]>`
+      SELECT dp.id, dp.code, dp.name, dp.is_active, dp.commission_percent,
+             coalesce(o.orders, 0)::int AS orders, coalesce(o.owed, 0) AS owed, coalesce(o.commission, 0) AS commission,
+             coalesce(pa.paid, 0) AS paid, pa.payouts::int AS payouts, pa.last_paid_on
+        FROM delivery_partners dp
+        LEFT JOIN LATERAL (
+          SELECT count(*) AS orders, sum(${OWED_SQL}) AS owed, sum(${COMMISSION_SQL}) AS commission
+            FROM sales s WHERE s.partner_id = dp.id AND s.status <> 'VOIDED'
+        ) o ON true
+        LEFT JOIN LATERAL (
+          SELECT sum(amount) AS paid, count(*) AS payouts, max(paid_on) AS last_paid_on FROM partner_payouts WHERE partner_id = dp.id
+        ) pa ON true
+       ORDER BY dp.sort_order, dp.name`;
+    return rows.map((r) => {
+      const owed = money(r.owed), commission = money(r.commission), paid = money(r.paid), netDue = r2(owed - commission);
+      return {
+        partnerId: r.id, code: r.code, name: r.name, isActive: r.is_active, commissionPercent: Number(r.commission_percent),
+        orders: r.orders, owed, commission, netDue, paid, balance: r2(netDue - paid),
+        payouts: r.payouts ?? 0, lastPaidOn: r.last_paid_on ? day(r.last_paid_on) : null,
+      };
+    });
+  }
+
+  /** A partner's payouts, newest first */
+  @Roles(Role.SUPER_ADMIN) @Permission('pricing')
+  @Get(':id/payouts')
+  async payouts(@Param('id', ParseUUIDPipe) id: string) {
+    await this.find(id);
+    const rows = await this.prisma.partnerPayout.findMany({ where: { partnerId: id }, orderBy: [{ paidOn: 'desc' }, { createdAt: 'desc' }], take: 500, select: payoutSelect });
+    return rows.map(payoutOut);
+  }
+
+  /** Records money the partner paid to head office */
+  @Roles(Role.SUPER_ADMIN) @Permission('pricing')
+  @Post(':id/payouts')
+  async addPayout(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() dto: PayoutDto) {
+    const partner = await this.find(id);
+    const paidOn = new Date(dto.paidOn + 'T00:00:00Z');
+    if (Number.isNaN(paidOn.getTime()) || day(paidOn) !== dto.paidOn) throw new BadRequestException('paidOn: not a real date');
+    if (paidOn.getTime() > Date.now() + 86_400_000) throw new BadRequestException('A payout cannot be in the future');
+    const row = await this.prisma.partnerPayout.create({
+      data: { partnerId: id, amount: dto.amount, paidOn, reference: dto.reference?.trim() || null, note: dto.note?.trim() || null, createdById: p.kind === 'user' ? p.id : null },
+      select: payoutSelect,
+    });
+    this.audit.add(p, {
+      action: 'PARTNER_PAYOUT_RECORDED', entityType: 'delivery_partner', entityId: partner.code,
+      summary: `${partner.code} paid $${dto.amount.toFixed(2)} on ${dto.paidOn}${row.reference ? ` (ref ${row.reference})` : ''}`,
+    });
+    return payoutOut(row);
+  }
+
+  /** Removes a payout recorded by mistake */
+  @Roles(Role.SUPER_ADMIN) @Permission('pricing')
+  @Delete('payouts/:payoutId')
+  async removePayout(@CurrentPrincipal() p: Principal, @Param('payoutId', ParseUUIDPipe) payoutId: string) {
+    const row = await this.prisma.partnerPayout.findUnique({ where: { id: payoutId }, select: { ...payoutSelect, partner: { select: { code: true } } } });
+    if (!row) throw new NotFoundException('Payout not found');
+    await this.prisma.partnerPayout.delete({ where: { id: payoutId } });
+    this.audit.add(p, {
+      action: 'PARTNER_PAYOUT_DELETED', entityType: 'delivery_partner', entityId: row.partner.code,
+      summary: `${row.partner.code} payout of $${money(row.amount).toFixed(2)} on ${day(row.paidOn)}${row.reference ? ` (ref ${row.reference})` : ''} deleted`,
+    });
     return { deleted: true };
   }
 
@@ -214,7 +324,7 @@ export class PartnersController {
   }
 
   private async find(id: string) {
-    const row = await this.prisma.deliveryPartner.findUnique({ where: { id }, select: partnerSelect });
+    const row = await this.prisma.deliveryPartner.findUnique({ where: { id }, select: adminSelect });
     if (!row) throw new NotFoundException('Delivery partner not found');
     return row;
   }
