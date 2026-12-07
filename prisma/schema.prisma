@@ -1269,6 +1269,7 @@ enum ApprovalAction {
   VOID
   CASH_OUT
   DISCARD_OFFLINE // delete an offline sale waiting on a till
+  VOID_HELD // void an unpaid bill on hold on a till
 }
 
 /// A manager typed their PIN on a cashier's POS. Used once, within a few minutes, for one action.

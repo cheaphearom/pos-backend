@@ -75,6 +75,34 @@ export class DiscardDto {
   approvalId: string;
 }
 
+export class VoidHeldDto {
+  @IsUUID()
+  storeId: string;
+
+  /** The held bill's own id (its clientRef on the till) */
+  @IsString() @MinLength(1) @MaxLength(64)
+  clientRef: string;
+
+  @IsOptional() @IsString() @MaxLength(20)
+  orderType?: string;
+
+  @IsOptional() @IsString() @MaxLength(20)
+  tableNo?: string;
+
+  @Type(() => Number) @IsInt() @Min(0) @Max(10_000)
+  items: number;
+
+  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0)
+  total: number;
+
+  @IsString() @MinLength(3) @MaxLength(200)
+  reason: string;
+
+  /** From POST /approvals with action VOID_HELD */
+  @IsUUID()
+  approvalId: string;
+}
+
 export class TillsQueryDto {
   @IsOptional() @IsUUID()
   storeId?: string;
@@ -157,6 +185,27 @@ export class TillsService {
     });
   }
 
+  /**
+   * Void an unpaid bill on hold. It never reached the server as a sale, so only the void is recorded:
+   * who, which bill, its total and why, with the manager who approved it.
+   */
+  async voidHeld(p: Principal, dto: VoidHeldDto) {
+    if (p.kind !== 'user') throw new ForbiddenException('Only staff can void held bills');
+    assertStoreAccess(p, dto.storeId);
+    const where = dto.orderType === 'DINE_IN' ? `dine-in${dto.tableNo ? ` table ${dto.tableNo}` : ''}` : `takeaway${dto.tableNo ? ` #${dto.tableNo}` : ''}`;
+    return this.prisma.$transaction(async (tx) => {
+      const manager = await this.approvals.consume(tx, p, dto.approvalId, {
+        storeId: dto.storeId, action: 'VOID_HELD', ...(dto.total > 0 && { amount: dto.total }), usedFor: dto.clientRef,
+      });
+      await this.audit.record(tx, p, {
+        action: 'HELD_BILL_VOIDED', storeId: dto.storeId, entityType: 'held_bill', entityId: dto.clientRef,
+        summary: `${p.name} voided a held bill (${where}, ${dto.items} item(s), ${dto.total.toFixed(2)}): ${dto.reason.trim()}`,
+        approvedBy: manager, details: { orderType: dto.orderType, tableNo: dto.tableNo, items: dto.items, total: dto.total },
+      });
+      return { ok: true };
+    });
+  }
+
   /** Per till: numbers used, arrived, waiting, deleted, and the ones missing. */
   async check(p: Principal, q: TillsQueryDto) {
     if (q.storeId) assertStoreAccess(p, q.storeId);
@@ -209,6 +258,13 @@ export class TillsController {
   @HttpCode(200)
   discard(@CurrentPrincipal() p: Principal, @Body() dto: DiscardDto) {
     return this.tills.discard(p, dto);
+  }
+
+  /** Void an unpaid held bill (needs a manager approval, action VOID_HELD). */
+  @Post('void-held')
+  @HttpCode(200)
+  voidHeld(@CurrentPrincipal() p: Principal, @Body() dto: VoidHeldDto) {
+    return this.tills.voidHeld(p, dto);
   }
 
   /** Offline sales check per till, for managers. */
