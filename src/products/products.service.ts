@@ -361,7 +361,7 @@ export class ProductsService {
       select: {
         id: true, sku: true, barcode: true, name: true, nameKm: true, unit: true, sellPrice: true, taxable: true,
         trackStock: true, isActive: true, categoryId: true, imageUrl: true, isIngredient: true,
-        inventory: { where: { storeId }, select: { quantity: true, priceOverride: true, isListed: true } },
+        inventory: { where: { storeId }, select: { quantity: true, priceOverride: true, isListed: true, partnerSoldOut: true } },
         modifierGroups: { orderBy: { sortOrder: 'asc' }, select: { groupId: true } },
         productOptions: { where: { storeId }, select: { optionId: true, priceDelta: true, isDefault: true, option: { select: { groupId: true } } } },
         // delivery partner prices in this store's group
@@ -388,6 +388,8 @@ export class ProductsService {
         optionPrices: productOptions.map((o) => ({ optionId: o.optionId, groupId: o.option.groupId, price: o.priceDelta, isDefault: o.isDefault })),
         // ingredients are never sold at the POS, nor products this store does not sell
         isActive: r.isActive && !isIngredient && !!inventory[0]?.isListed,
+        // kept for walk-in customers: not on delivery partner orders in this store
+        partnerSoldOut: !!inventory[0]?.partnerSoldOut,
         modifierGroupIds: modifierGroups.map((m) => m.groupId),
         price: inventory[0]?.priceOverride ?? sellPrice,
         stock: inventory[0]?.quantity ?? '0',

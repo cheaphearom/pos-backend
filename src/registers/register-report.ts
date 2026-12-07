@@ -36,7 +36,7 @@ export class RegisterReportService {
     const walletWhere: Prisma.WalletTransactionWhereInput = sh ? { shiftId: sh.id, type: 'TOPUP' } : { storeId: scope.storeId, type: 'TOPUP', createdAt: { gte: scope.from, lt: scope.to } };
     const voucherWhere: Prisma.VoucherWhereInput = sh ? { soldShiftId: sh.id } : { soldStoreId: scope.storeId, soldAt: { gte: scope.from, lt: scope.to } };
 
-    const [sales, promo, payments, refunds, moves, topups, vouchers, items, byCashier] = await Promise.all([
+    const [sales, promo, payments, refunds, moves, topups, vouchers, items, byCashier, partnerSales, partnerRefunds] = await Promise.all([
       this.prisma.sale.aggregate({
         where: saleWhere, _count: true,
         _sum: { subtotal: true, discountTotal: true, couponDiscount: true, taxTotal: true, total: true, pointsDiscount: true, amountDue: true, changeUsd: true, changeKhr: true, pointsEarned: true, pointsRedeemed: true },
@@ -49,7 +49,12 @@ export class RegisterReportService {
       this.prisma.voucher.groupBy({ by: ['soldMethod'], where: voucherWhere, _sum: { value: true }, _count: true }),
       this.prisma.saleItem.groupBy({ by: ['name'], where: { sale: saleWhere }, _sum: { quantity: true, lineTotal: true }, orderBy: { _sum: { lineTotal: 'desc' } }, take: 15 }),
       sh ? Promise.resolve([]) : this.prisma.sale.groupBy({ by: ['cashierId'], where: saleWhere, _sum: { amountDue: true }, _count: true }),
+      // delivery partner orders, per partner: to check against each partner's tablet before closing
+      this.prisma.sale.groupBy({ by: ['partnerId'], where: { AND: [saleWhere, { partnerId: { not: null } }] }, _sum: { amountDue: true }, _count: true }),
+      this.prisma.refund.findMany({ where: { AND: [refundWhere, { sale: { partnerId: { not: null } } }] }, select: { amount: true, sale: { select: { partnerId: true } } } }),
     ]);
+    const partnerIds = [...new Set([...partnerSales.map((x) => x.partnerId), ...partnerRefunds.map((x) => x.sale.partnerId)].filter(Boolean) as string[])];
+    const partnerRows = partnerIds.length ? await this.prisma.deliveryPartner.findMany({ where: { id: { in: partnerIds } }, select: { id: true, code: true, name: true, sortOrder: true } }) : [];
 
     const userIds = [...new Set([...(byCashier as any[]).map((x) => x.cashierId), ...moves.map((m) => m.userId), ...moves.map((m) => m.approvedById)].filter(Boolean) as string[])];
     const users = userIds.length ? await this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true } }) : [];
@@ -106,6 +111,13 @@ export class RegisterReportService {
       voucherSales: vouchers.map((v) => ({ method: v.soldMethod ?? 'OTHER', count: v._count, amount: r2(n(v._sum.value)) })),
       items: items.map((i) => ({ name: i.name, quantity: n(i._sum.quantity), amount: r2(n(i._sum.lineTotal)) })),
       hours: hours.map((h) => ({ hour: h.h, count: Number(h.count), amount: r2(n(h.amount)) })),
+      partners: partnerRows
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name))
+        .map((pt) => {
+          const ps = partnerSales.find((x) => x.partnerId === pt.id);
+          const amount = r2(n(ps?._sum.amountDue)), refunded = sumAmt(partnerRefunds.filter((x) => x.sale.partnerId === pt.id));
+          return { code: pt.code, name: pt.name, count: ps?._count ?? 0, amount, refunded, net: r2(amount - refunded) };
+        }),
       cashiers: (byCashier as any[]).map((c) => ({ name: nameOf(c.cashierId), count: c._count, amount: r2(n(c._sum.amountDue)) })).sort((a, b) => b.amount - a.amount),
     };
   }

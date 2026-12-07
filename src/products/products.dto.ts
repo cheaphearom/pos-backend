@@ -183,3 +183,15 @@ export class BulkPriceDto {
   @IsOptional() @Type(() => Number) @IsIn([0.05, 0.1, 0.25])
   round?: number | null;
 }
+
+/** Sold out for delivery partner orders in one store (walk-in customers can still buy it) */
+export class PartnerSoldOutDto {
+  @IsUUID()
+  storeId: string;
+
+  @IsUUID()
+  productId: string;
+
+  @IsBoolean()
+  soldOut: boolean;
+}

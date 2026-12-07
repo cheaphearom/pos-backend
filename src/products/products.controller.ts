@@ -9,8 +9,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ApiBearerAuth, ApiSecurity, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { CurrentPrincipal, Permission, Public, Roles, Scopes } from '../common/decorators';
-import { Principal } from '../common/principal';
-import { BulkPriceDto, BulkUpsertProductsDto, CreateProductDto, ProductQueryDto, SetSizePricesDto, UpdateProductDto } from './products.dto';
+import { assertStoreAccess, Principal } from '../common/principal';
+import { BulkPriceDto, BulkUpsertProductsDto, CreateProductDto, PartnerSoldOutDto, ProductQueryDto, SetSizePricesDto, UpdateProductDto } from './products.dto';
 import { ProductsService } from './products.service';
 import { priceChangeLabel, priceChangeWhere, PriceScheduleService, SchedulePriceDto } from './price-schedule';
 import { metaOf, PriceHistoryService } from '../prices/price-history.module';
@@ -83,6 +83,41 @@ export class ProductsController {
   @Get()
   list(@CurrentPrincipal() p: Principal, @Query() q: ProductQueryDto) {
     return this.products.list(p, q);
+  }
+
+  /** Products sold out for delivery partner orders in a store (kept for walk-in customers) */
+  @Scopes('products:read')
+  @Get('partner-sold-out')
+  async partnerSoldOut(@CurrentPrincipal() p: Principal, @Query('storeId', ParseUUIDPipe) storeId: string) {
+    assertStoreAccess(p, storeId);
+    const rows = await this.prisma.inventory.findMany({
+      where: { storeId, partnerSoldOut: true }, orderBy: { product: { name: 'asc' } },
+      select: { updatedAt: true, product: { select: { id: true, sku: true, name: true, nameKm: true } } },
+    });
+    return rows.map((r) => ({ ...r.product, since: r.updatedAt }));
+  }
+
+  /**
+   * Sold out for delivery partners: the till stops offering the product on partner orders in this store (walk-in
+   * customers can still buy it). Any staff member of the store can switch it, at the POS; it is in the audit log.
+   */
+  @Scopes('products:write')
+  @Put('partner-sold-out')
+  async setPartnerSoldOut(@CurrentPrincipal() p: Principal, @Body() dto: PartnerSoldOutDto) {
+    assertStoreAccess(p, dto.storeId);
+    const inv = await this.prisma.inventory.findUnique({
+      where: { storeId_productId: { storeId: dto.storeId, productId: dto.productId } },
+      select: { isListed: true, partnerSoldOut: true, product: { select: { sku: true, name: true } }, store: { select: { code: true } } },
+    });
+    if (!inv?.isListed) throw new NotFoundException('This store does not sell that product');
+    if (inv.partnerSoldOut !== dto.soldOut) {
+      await this.prisma.inventory.update({ where: { storeId_productId: { storeId: dto.storeId, productId: dto.productId } }, data: { partnerSoldOut: dto.soldOut } });
+      this.audit.add(p, {
+        action: 'PARTNER_SOLD_OUT', storeId: dto.storeId, entityType: 'product', entityId: inv.product.sku,
+        summary: `${inv.store.code}: ${inv.product.name} ${dto.soldOut ? 'sold out for delivery partners' : 'back on delivery partner orders'}`,
+      });
+    }
+    return { productId: dto.productId, storeId: dto.storeId, soldOut: dto.soldOut };
   }
 
   /** Every product with store price and stock, for offline POS. Use `since` for changes only. */

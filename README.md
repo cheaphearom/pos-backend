@@ -200,6 +200,16 @@ Orders from delivery partners (Grab, foodpanda, Nham24…) are entered at the PO
     in the future) and `DELETE /delivery-partners/payouts/{payoutId}` for one recorded by mistake.
   - The commission and the balances are not in `GET /delivery-partners` (open to the POS). A partner with payouts
     cannot be deleted.
+- **At the till**:
+  - `GET /sales?search=…` also matches the partner's order number (a complaint gives theirs).
+  - **Sold out for delivery partners** per store (kept for walk-in customers): `GET /products/partner-sold-out?storeId=`
+    and `PUT /products/partner-sold-out` (`{ "storeId", "productId", "soldOut" }`, any staff member of the store,
+    audited as `PARTNER_SOLD_OUT`). The catalogue has `partnerSoldOut`; a partner order with such a product is refused
+    (orders synced from an offline till are kept).
+  - **Rider pickup**: `GET /kitchen/orders` includes `partner` and `partnerOrderNo`; for a partner order `READY` means
+    waiting for the rider (`readyAt`) and `COMPLETED` picked up (`completedAt`).
+  - **X / Z reports** (`/shifts/{id}/x-report`, `/z-reports…`) have `partners`: per partner `count`, `amount`,
+    `refunded`, `net`.
 - Changes are in the audit log (`PARTNER_*`, including `PARTNER_PAYOUT_RECORDED` / `PARTNER_PAYOUT_DELETED`). Partner price changes are not in the store price history.
 
 Managing store groups, partners, their prices, commissions and payouts needs a super admin, or an admin with the `pricing` permission.
