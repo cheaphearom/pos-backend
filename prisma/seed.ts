@@ -48,8 +48,13 @@ async function main() {
     stores.push(await prisma.store.upsert({ where: { code: s.code }, update: s, create: s }));
   }
   // Prices are set per store group. Siem Reap is a tourist area: its group sells slightly higher.
-  const tourist = await prisma.storeGroup.upsert({ where: { name: 'Tourist area' }, update: {}, create: { name: 'Tourist area', note: 'Siem Reap: prices about 10% higher' } });
-  const city = await prisma.storeGroup.upsert({ where: { name: 'City stores' }, update: {}, create: { name: 'City stores', note: 'Phnom Penh: normal prices' } });
+  const tourist = await prisma.storeGroup.upsert({ where: { name: 'Tourist area' }, update: {}, create: { code: 'TOUR', name: 'Tourist area', note: 'Siem Reap: prices about 10% higher' } });
+  const city = await prisma.storeGroup.upsert({ where: { name: 'City stores' }, update: {}, create: { code: 'CITY', name: 'City stores', note: 'Phnom Penh: normal prices' } });
+  // Delivery partners: their orders are entered at the POS, at the partner's prices (here: about 20% more in the city)
+  const partners = [];
+  for (const [i, [code, name]] of [['GRAB', 'Grab'], ['FOODPANDA', 'foodpanda'], ['NHAM24', 'Nham24']].entries()) {
+    partners.push(await prisma.deliveryPartner.upsert({ where: { code }, update: {}, create: { code, name, sortOrder: i } }));
+  }
   for (const st of stores) {
     const groupId = st.code === 'SR01' ? tourist.id : city.id;
     if (!st.groupId) await prisma.store.update({ where: { id: st.id }, data: { groupId } });
@@ -92,6 +97,10 @@ async function main() {
       });
       const touristPrice = Math.round(price * 1.1 * 100) / 100;
       await prisma.groupPrice.upsert({ where: { groupId_productId: { groupId: tourist.id, productId: product.id } }, update: {}, create: { groupId: tourist.id, productId: product.id, price: touristPrice } });
+      for (const partner of partners.slice(0, 2)) {
+        const partnerPrice = Math.round(price * 1.2 * 20) / 20; // to 5 cents
+        await prisma.partnerPrice.upsert({ where: { partnerId_groupId_productId: { partnerId: partner.id, groupId: city.id, productId: product.id } }, update: {}, create: { partnerId: partner.id, groupId: city.id, productId: product.id, price: partnerPrice } });
+      }
       for (const [i, store] of stores.entries()) {
         const quantity = 20 + ((n * 7 + i * 13) % 80);
         const existing = await prisma.inventory.findUnique({ where: { storeId_productId: { storeId: store.id, productId: product.id } } });

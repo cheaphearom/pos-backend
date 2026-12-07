@@ -54,6 +54,7 @@ enum PaymentMethod {
   WALLET // the store's own wallet card (stored balance)
   VOUCHER // gift voucher code
   OTHER
+  DELIVERY_PARTNER // paid by the delivery partner (Grab, foodpanda...), settled later: no money in the drawer
 }
 
 enum ShiftStatus {
@@ -156,14 +157,18 @@ model Store {
 /// (see the store_groups migration); GroupPricingService.sync rewrites product_options.
 model StoreGroup {
   id        String   @id @default(uuid()) @db.Uuid
+  /// Short code, e.g. CITY, TOUR
+  code      String   @unique @db.VarChar(20)
   name      String   @unique @db.VarChar(80)
   note      String?  @db.VarChar(200)
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  stores  Store[]
-  prices  GroupPrice[]
-  options GroupOption[]
+  stores         Store[]
+  prices         GroupPrice[]
+  options        GroupOption[]
+  partnerPrices  PartnerPrice[]
+  partnerOptions PartnerOption[]
 
   @@map("store_groups")
 }
@@ -201,6 +206,66 @@ model GroupOption {
   @@unique([groupId, productId, optionId])
   @@index([productId])
   @@map("group_options")
+}
+
+/// A delivery partner (Grab, foodpanda, Nham24...) whose orders the cashier enters at the POS. Its prices can differ
+/// from the walk-in prices, per store group. All stores take all active partners.
+model DeliveryPartner {
+  id        String   @id @default(uuid()) @db.Uuid
+  /// Short code, e.g. GRAB, FOODPANDA
+  code      String   @unique @db.VarChar(20)
+  name      String   @unique @db.VarChar(80)
+  isActive  Boolean  @default(true) @map("is_active")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  prices  PartnerPrice[]
+  options PartnerOption[]
+  sales   Sale[]
+
+  @@map("delivery_partners")
+}
+
+/// A product's price for one delivery partner in one store group. None: the group's walk-in price.
+model PartnerPrice {
+  partnerId String   @map("partner_id") @db.Uuid
+  groupId   String   @map("group_id") @db.Uuid
+  productId String   @map("product_id") @db.Uuid
+  price     Decimal  @db.Decimal(14, 2)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  partner DeliveryPartner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  group   StoreGroup      @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  product Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([partnerId, groupId, productId])
+  @@index([groupId, productId])
+  @@index([productId])
+  @@map("partner_prices")
+}
+
+/// A product's size / option prices for one delivery partner in one store group. An option group with rows here
+/// replaces the group's walk-in rows for that option group.
+model PartnerOption {
+  id         String   @id @default(uuid()) @db.Uuid
+  partnerId  String   @map("partner_id") @db.Uuid
+  groupId    String   @map("group_id") @db.Uuid
+  productId  String   @map("product_id") @db.Uuid
+  optionId   String   @map("option_id") @db.Uuid
+  priceDelta Decimal  @default(0) @map("price_delta") @db.Decimal(14, 2)
+  isDefault  Boolean  @default(false) @map("is_default")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  partner DeliveryPartner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  group   StoreGroup      @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  product Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  option  ModifierOption  @relation(fields: [optionId], references: [id], onDelete: Cascade)
+
+  @@unique([partnerId, groupId, productId, optionId])
+  @@index([groupId, productId])
+  @@index([productId])
+  @@map("partner_options")
 }
 
 model User {
@@ -322,6 +387,8 @@ model Product {
   priceChanges      PriceChange[]
   groupPrices       GroupPrice[]
   groupOptions      GroupOption[]
+  partnerPrices     PartnerPrice[]
+  partnerOptions    PartnerOption[]
 
   @@index([categoryId])
   @@index([name])
@@ -532,17 +599,22 @@ model Sale {
   couponName       String?       @map("coupon_name") @db.VarChar(100) // snapshot for the receipt
   refundedTotal    Decimal       @default(0) @map("refunded_total") @db.Decimal(14, 2)
   note             String?
+  /// Delivery partner order (Grab, foodpanda...): the partner and its order number
+  partnerId        String?       @map("partner_id") @db.Uuid
+  partnerOrderNo   String?       @map("partner_order_no") @db.VarChar(40)
   createdAt        DateTime      @default(now()) @map("created_at")
 
-  store    Store      @relation(fields: [storeId], references: [id])
-  shift    Shift?     @relation(fields: [shiftId], references: [id])
-  cashier  User?      @relation(fields: [cashierId], references: [id])
-  customer Customer?  @relation(fields: [customerId], references: [id])
+  store    Store            @relation(fields: [storeId], references: [id])
+  shift    Shift?           @relation(fields: [shiftId], references: [id])
+  cashier  User?            @relation(fields: [cashierId], references: [id])
+  customer Customer?        @relation(fields: [customerId], references: [id])
+  partner  DeliveryPartner? @relation(fields: [partnerId], references: [id])
   items    SaleItem[]
   payments Payment[]
   refunds  Refund[]
 
   @@index([storeId, createdAt])
+  @@index([partnerId, createdAt])
   @@index([customerId, createdAt])
   @@index([shiftId])
   @@index([createdAt])
@@ -1114,6 +1186,7 @@ model ModifierOption {
   effects        ModifierEffect[]
   productOptions ProductOption[]
   groupOptions   GroupOption[]
+  partnerOptions PartnerOption[]
 
   @@index([groupId])
   @@map("modifier_options")

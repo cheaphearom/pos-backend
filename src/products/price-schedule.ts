@@ -27,7 +27,18 @@ export function priceChangeLabel(dto: BulkPriceDto, where?: string | null) {
   const c = dto.change;
   const sign = c.value > 0 ? '+' : '';
   const what = c.type === 'PERCENT' ? `${sign}${c.value}%` : c.type === 'AMOUNT' ? `${sign}$${c.value}` : `set to $${c.value}`;
-  return `${what}${dto.round ? `, rounded to ${dto.round}` : ''}, ${dto.scope === 'ALL' ? 'all stores' : dto.scope === 'GROUP' ? `group ${where ?? ''}` : `store ${where ?? ''}`}`.slice(0, 200);
+  const scope = dto.scope === 'ALL' ? 'all stores' : dto.scope === 'GROUP' ? `group ${where ?? ''}` : dto.scope === 'PARTNER' ? `partner ${where ?? ''}` : `store ${where ?? ''}`;
+  return `${what}${dto.round ? `, rounded to ${dto.round}` : ''}, ${scope}`.slice(0, 200);
+}
+
+/** The name shown in labels: the store group, or "GRAB · City stores" for a partner change */
+export async function priceChangeWhere(prisma: PrismaService, dto: BulkPriceDto): Promise<string | undefined> {
+  if ((dto.scope !== 'GROUP' && dto.scope !== 'PARTNER') || !dto.groupId) return undefined;
+  const [group, partner] = await Promise.all([
+    prisma.storeGroup.findUnique({ where: { id: dto.groupId }, select: { name: true } }),
+    dto.scope === 'PARTNER' && dto.partnerId ? prisma.deliveryPartner.findUnique({ where: { id: dto.partnerId }, select: { code: true } }) : null,
+  ]);
+  return partner ? `${partner.code} · ${group?.name ?? ''}` : group?.name;
 }
 
 const EVERY_MS = 60_000;
@@ -64,10 +75,10 @@ export class PriceScheduleService implements OnModuleInit, OnModuleDestroy {
     const { runAt: _r, ...request } = dto;
     const preview = await this.products.bulkPrice(request as BulkPriceDto, false); // same checks as Apply now
     if (!preview.changed) throw new BadRequestException('None of the ticked products would change');
-    const group = dto.scope === 'GROUP' && dto.groupId ? await this.prisma.storeGroup.findUnique({ where: { id: dto.groupId }, select: { name: true } }) : null;
+    const where = await priceChangeWhere(this.prisma, request as BulkPriceDto);
     const row = await this.prisma.priceSchedule.create({
       data: {
-        runAt, request: request as unknown as Prisma.InputJsonValue, label: priceChangeLabel(dto, group?.name), productCount: preview.changed,
+        runAt, request: request as unknown as Prisma.InputJsonValue, label: priceChangeLabel(dto, where), productCount: preview.changed,
         createdById: p.id, createdByName: p.name,
       },
     });

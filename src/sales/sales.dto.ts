@@ -100,6 +100,14 @@ export class CreateSaleDto {
   @IsOptional() @IsUUID()
   onlineOrderId?: string;
 
+  /** Delivery partner order (Grab, foodpanda...): priced with the partner's prices; needs partnerOrderNo */
+  @IsOptional() @IsUUID()
+  partnerId?: string;
+
+  /** The partner's order number (required with partnerId) */
+  @IsOptional() @IsString() @MaxLength(40)
+  partnerOrderNo?: string;
+
   /** Café: TAKEAWAY, DINE_IN, PICKUP, DELIVERY (default RETAIL) */
   @IsOptional() @IsEnum(OrderType)
   orderType?: OrderType;
@@ -188,6 +196,10 @@ export class SaleQueryDto extends DateRangeQueryDto {
   /** Receipt number (partial match), or an offline number: OFF-7K2F-0002, OFF-7K2F (one till), OFF (all offline) */
   @IsOptional() @IsString() @MaxLength(60)
   search?: string;
+
+  /** One delivery partner's orders */
+  @IsOptional() @IsUUID()
+  partnerId?: string;
 
   /** Only sales made offline (numbered on a till) */
   @IsOptional() @Transform(({ value }) => value === true || value === 'true' || value === '1')

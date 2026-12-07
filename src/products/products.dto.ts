@@ -161,12 +161,17 @@ export class BulkPriceDto {
   productIds: string[];
 
   /** ALL: normal price + every store group's price and size prices. GROUP: one group's prices only.
+   *  PARTNER: one delivery partner's prices in one group (starting from the walk-in price where it has none).
    *  (STORE: price changes scheduled before store groups, applied to the store's group.) */
-  @IsIn(['ALL', 'GROUP', 'STORE'])
-  scope: 'ALL' | 'GROUP' | 'STORE';
+  @IsIn(['ALL', 'GROUP', 'PARTNER', 'STORE'])
+  scope: 'ALL' | 'GROUP' | 'PARTNER' | 'STORE';
 
   @IsOptional() @IsUUID()
   groupId?: string;
+
+  /** scope PARTNER: the delivery partner */
+  @IsOptional() @IsUUID()
+  partnerId?: string;
 
   @IsOptional() @IsUUID()
   storeId?: string;
