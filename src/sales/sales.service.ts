@@ -149,6 +149,7 @@ export class SalesService {
     let pointsDiscount = ZERO;
     const redeem = dto.redeemPoints ?? 0;
     if (redeem && !dto.customerId) throw new BadRequestException('Select a customer to redeem points');
+    if (redeem && partner) throw new BadRequestException(`Points cannot be used on a ${partner.code} order`);
     if (redeem) {
       pointsDiscount = valueOfPoints(redeem);
       if (pointsDiscount.gt(priced.total)) throw new BadRequestException(`Points are worth ${pointsDiscount}, more than the total ${priced.total}`);
@@ -343,7 +344,8 @@ export class SalesService {
           let pointsEarned = 0;
           if (dto.customerId) {
             if (redeem) await changePoints(tx, dto.customerId, -redeem, 'REDEEM', created.id);
-            pointsEarned = pointsForAmount(amountDue);
+            // delivery partner orders earn no points (the partner sets the price)
+            pointsEarned = partner ? 0 : pointsForAmount(amountDue);
             if (pointsEarned) await changePoints(tx, dto.customerId, pointsEarned, 'EARN', created.id);
             await tx.customer.update({
               where: { id: dto.customerId },
@@ -439,9 +441,10 @@ export class SalesService {
     const usage = await this.recipes.usageForLines(baseLines.map((l) => ({ productId: l.prod.id, optionIds: l.modifiers.map((m) => m.id) })));
 
     // Promotions: same engine as the POS, evaluated at the time of sale (offline sales: when they happened).
+    // Delivery partner orders get none: the partner sets the price (same rule on the POS).
     const promoResults = applyPromotions(
       baseLines.map((l) => ({ productId: l.prod.id, categoryId: l.prod.categoryId, price: l.unitPrice.toString(), quantity: l.item.quantity })),
-      await this.promotions.forStore(dto.storeId),
+      dto.partnerId ? [] : await this.promotions.forStore(dto.storeId),
       dto.storeId,
       offlineAt ?? new Date(),
       REPORT_TIMEZONE,
@@ -457,6 +460,7 @@ export class SalesService {
     // Coupon: checked here (clear errors), counted inside the transaction.
     let coupon: (CouponCheck & { discount: number }) | null = null;
     if (dto.couponCode) {
+      if (dto.partnerId) throw new BadRequestException('Coupons cannot be used on delivery partner orders');
       if (offlineAt) throw new BadRequestException('Coupons need a connection and cannot be used offline');
       const couponLines = lines.map((l) => ({
         productId: l.prod.id, categoryId: l.prod.categoryId,
