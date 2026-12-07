@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
 // API test: delivery partners. Partner prices per store group, partner orders at the POS (order number, partner
-// prices, "Paid by partner"), refunds through the partner, no promotions / coupons / points on partner orders, the catalogue, bulk by partner and the partners report.
+// prices, "Paid by partner"), refunds through the partner, no promotions / coupons / points on partner orders, the catalogue, bulk by partner, the partners report,
+// commission and payouts (balance per partner).
 // Needs the API on :3000 with seed data (PP01 in a group). Cleans up the partner it adds.
 const API = process.env.API_URL ?? 'http://localhost:3000/api/v1';
 let fails = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
@@ -23,15 +24,18 @@ const water = (await call('GET', `/products/lookup?code=SKU-0001&storeId=${pp01.
 const walkIn = Number(water.price);
 const tax = Number(pp01.taxRate ?? 0);
 const withTax = (n) => Math.round(n * (1 + tax) * 100) / 100;
+const r2 = (n) => Math.round(n * 100) / 100;
 
 // 1. partners
 const code = 'TP' + Date.now().toString().slice(-5);
 ok((await call('POST', '/delivery-partners', { token: mgr, body: { code, name: 'Test ' + code } })).s === 403, 'a store manager cannot add partners');
 ok((await call('POST', '/delivery-partners', { token: admin, body: { code: 'bad code!', name: 'x' + code } })).s === 400, 'a code with spaces is refused');
-const partner = (await call('POST', '/delivery-partners', { token: admin, body: { code: code.toLowerCase(), name: 'Test ' + code } })).j;
-ok(partner.code === code && partner.isActive, `partner ${partner.code} added (code in capitals)`);
+ok((await call('POST', '/delivery-partners', { token: admin, body: { code: code + 'X', name: 'x' + code, commissionPercent: 101 } })).s === 400, 'a commission over 100% is refused');
+const partner = (await call('POST', '/delivery-partners', { token: admin, body: { code: code.toLowerCase(), name: 'Test ' + code, commissionPercent: 30 } })).j;
+ok(partner.code === code && partner.isActive && partner.commissionPercent === 30, `partner ${partner.code} added (code in capitals, commission ${partner.commissionPercent}%)`);
 ok((await call('POST', '/delivery-partners', { token: admin, body: { code, name: 'Other ' + code } })).s === 409, 'same code again is refused');
-ok((await call('GET', '/delivery-partners', { token: cashier })).j.some((p) => p.id === partner.id), 'the POS (a cashier) sees the partner list');
+const seen = (await call('GET', '/delivery-partners', { token: cashier })).j.find((p) => p.id === partner.id);
+ok(!!seen && seen.commissionPercent === undefined, 'the POS (a cashier) sees the partner list, without the commission');
 
 // 2. partner price for the water in PP01's group
 const set = await call('PUT', `/delivery-partners/products/${water.id}`, { token: admin, body: { rows: [{ partnerId: partner.id, groupId: group.id, price: 1.35 }] } });
@@ -95,6 +99,30 @@ const rf = await call('POST', `/sales/${sale.j.id}/refunds`, { token: admin, bod
 ok(rf.s < 300 && rf.j.method === 'DELIVERY_PARTNER', `refund without a method: by the partner (${rf.j.method ?? rf.j.message})`);
 const t2 = (await call('GET', `/reports/partners?from=${today}&to=${today}&storeId=${pp01.id}`, { token: admin })).j.totals?.find((x) => x.partner === code);
 ok(t2 && Math.abs(t2.owed - (withTax(2.7) - Number(rf.j.amount))) < 0.011, `the partner now owes ${t2?.owed} (refund ${rf.j.amount})`);
+
+// 5c. commission and payouts: one balance per partner (all stores) at head office
+const c2 = r2(t2.owed * 0.3);
+ok(Math.abs(t2.commission - c2) < 0.011 && Math.abs(t2.netDue - (t2.owed - t2.commission)) < 0.011, `report: commission 30% = ${t2.commission}, net due ${t2.netDue}`);
+ok((await call('GET', '/delivery-partners/balances', { token: mgr })).s === 403, 'a store manager cannot see partner balances');
+const bal = async () => (await call('GET', '/delivery-partners/balances', { token: admin })).j.find((b) => b.partnerId === partner.id);
+const b1 = await bal();
+ok(b1 && b1.owed === t2.owed && b1.commission === t2.commission && b1.netDue === t2.netDue && b1.paid === 0 && b1.balance === b1.netDue, `balance: owes ${b1?.owed} - commission ${b1?.commission} = ${b1?.balance}`);
+await call('PATCH', `/delivery-partners/${partner.id}`, { token: admin, body: { commissionPercent: 10 } });
+const b2 = await bal();
+ok(b2.commissionPercent === 10 && b2.commission === b1.commission, 'a new commission % does not change orders already made (they keep 30%)');
+ok((await call('POST', `/delivery-partners/${partner.id}/payouts`, { token: mgr, body: { amount: 1, paidOn: today } })).s === 403, 'a store manager cannot record payouts');
+ok((await call('POST', `/delivery-partners/${partner.id}/payouts`, { token: admin, body: { amount: 0, paidOn: today } })).s === 400, 'a payout of 0 is refused');
+ok((await call('POST', `/delivery-partners/${partner.id}/payouts`, { token: admin, body: { amount: 1, paidOn: '2999-01-01' } })).s === 400, 'a payout in the future is refused');
+ok((await call('POST', `/delivery-partners/${partner.id}/payouts`, { token: admin, body: { amount: 1, paidOn: '2026-02-30' } })).s === 400, 'a date that does not exist is refused');
+const po = await call('POST', `/delivery-partners/${partner.id}/payouts`, { token: admin, body: { amount: 1.25, paidOn: today, reference: ' TR-001 ', note: 'test' } });
+ok(po.s < 300 && po.j.amount === 1.25 && po.j.paidOn === today && po.j.reference === 'TR-001' && !!po.j.createdBy, `payout recorded: ${po.j.amount} on ${po.j.paidOn}, ref ${po.j.reference}, by ${po.j.createdBy}`);
+const b3 = await bal();
+ok(b3.paid === 1.25 && b3.balance === r2(b1.netDue - 1.25) && b3.payouts === 1 && b3.lastPaidOn === today, `balance after the payout: ${b3.balance}`);
+const pl = (await call('GET', `/delivery-partners/${partner.id}/payouts`, { token: admin })).j;
+ok(Array.isArray(pl) && pl.length === 1 && pl[0].id === po.j.id, 'the payouts list has it');
+ok((await call('DELETE', `/delivery-partners/payouts/${po.j.id}`, { token: admin })).s < 300 && (await bal()).paid === 0, 'a payout recorded by mistake can be deleted');
+const pa = ((await call('GET', '/audit?limit=30', { token: admin })).j.data ?? []).map((a) => a.action);
+ok(pa.includes('PARTNER_PAYOUT_RECORDED') && pa.includes('PARTNER_PAYOUT_DELETED'), 'audit log: payout recorded, payout deleted');
 
 // 6. turn off, cannot delete with sales; the audit log has the changes
 ok((await call('DELETE', `/delivery-partners/${partner.id}`, { token: admin })).s === 409, 'a partner with sales cannot be deleted');
