@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
 // API test: delivery partners. Partner prices per store group, partner orders at the POS (order number, partner
-// prices, "Paid by partner"), the catalogue, bulk by partner and the partners report.
+// prices, "Paid by partner"), refunds through the partner, the catalogue, bulk by partner and the partners report.
 // Needs the API on :3000 with seed data (PP01 in a group). Cleans up the partner it adds.
 const API = process.env.API_URL ?? 'http://localhost:3000/api/v1';
 let fails = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
@@ -70,6 +70,16 @@ const rep = (await call('GET', `/reports/partners?from=${today}&to=${today}&stor
 const t = rep.totals?.find((x) => x.partner === code);
 ok(t && t.orders === 1 && t.owed === withTax(2.7), `partners report: ${t?.orders} order, owes ${t?.owed}`);
 
+// 5b. a refund of a partner order goes through the partner: never cash from the drawer
+const one = (x) => x.j.items.map((i) => ({ saleItemId: i.id, quantity: 1 }));
+const cashRf = await call('POST', `/sales/${sale.j.id}/refunds`, { token: admin, body: { items: one(sale), method: 'CASH' } });
+ok(cashRf.s === 400, 'a partner order cannot be refunded in cash' + (cashRf.s === 400 ? `: "${cashRf.j.message}"` : ` (${cashRf.s})`));
+ok((await call('POST', `/sales/${walk.j.id}/refunds`, { token: admin, body: { items: one(walk), method: 'DELIVERY_PARTNER' } })).s === 400, '"Paid by partner" is refused on a walk-in refund');
+const rf = await call('POST', `/sales/${sale.j.id}/refunds`, { token: admin, body: { items: one(sale), reason: 'partner test' } });
+ok(rf.s < 300 && rf.j.method === 'DELIVERY_PARTNER', `refund without a method: by the partner (${rf.j.method ?? rf.j.message})`);
+const t2 = (await call('GET', `/reports/partners?from=${today}&to=${today}&storeId=${pp01.id}`, { token: admin })).j.totals?.find((x) => x.partner === code);
+ok(t2 && Math.abs(t2.owed - (withTax(2.7) - Number(rf.j.amount))) < 0.011, `the partner now owes ${t2?.owed} (refund ${rf.j.amount})`);
+
 // 6. turn off, cannot delete with sales; the audit log has the changes
 ok((await call('DELETE', `/delivery-partners/${partner.id}`, { token: admin })).s === 409, 'a partner with sales cannot be deleted');
 const off = await call('PATCH', `/delivery-partners/${partner.id}`, { token: admin, body: { isActive: false } });
@@ -79,10 +89,10 @@ const audit = (await call('GET', '/audit?limit=30', { token: admin })).j;
 const actions = (audit.data ?? audit).map((a) => a.action);
 ok(actions.includes('PARTNER_CREATED') && actions.includes('PARTNER_PRICES_CHANGED'), 'audit log: partner added, prices changed');
 
-// clean up: void the test sale so the partner can be deleted (keeps local data tidy)
-const v = await call('POST', `/sales/${sale.j.id}/void`, { token: admin, body: { reason: 'partner test' } });
+// clean up: refund the rest of the partner order and void the walk-in sale (keeps local data tidy)
+const v = await call('POST', `/sales/${sale.j.id}/refunds`, { token: admin, body: { items: one(sale), reason: 'partner test' } });
 await call('POST', `/sales/${walk.j.id}/void`, { token: admin, body: { reason: 'partner test' } });
-if (v.s < 300) console.log('(test sales voided)');
+if (v.s < 300) console.log('(test sales refunded / voided)');
 // its prices go too, so the turned-off test partner does not show on the product screen
 await call('PUT', `/delivery-partners/products/${water.id}`, { token: admin, body: { rows: [{ partnerId: partner.id, groupId: group.id, price: null }] } });
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');

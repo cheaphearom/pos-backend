@@ -564,7 +564,7 @@ export class SalesService {
     const result = await this.refundSale(p, saleId, dto, opts);
     const sale = await this.prisma.sale.findUnique({ where: { id: saleId }, select: { storeId: true } }).catch(() => null);
     logEvent('info', 'sale_refunded', opts.voidReason ? 'Sale voided' : 'Sale refunded', {
-      storeId: sale?.storeId, amount: result.amount, method: dto.method ?? 'CASH', voided: !!opts.voidReason, durationMs: Date.now() - start,
+      storeId: sale?.storeId, amount: result.amount, method: result.method, voided: !!opts.voidReason, durationMs: Date.now() - start,
     });
     return result;
   }
@@ -583,11 +583,17 @@ export class SalesService {
             items: { orderBy: { lineNo: 'asc' }, include: { refundItems: true, product: { select: { trackStock: true } } } },
             refunds: true,
             payments: true,
+            partner: { select: { code: true } },
           },
         });
         if (!sale) throw new NotFoundException('Sale not found');
         assertStoreAccess(p, sale.storeId);
         if (sale.status === 'REFUNDED' || sale.status === 'VOIDED') throw new BadRequestException(`Sale is already ${sale.status}`);
+        // A delivery partner order is refunded through the partner (it refunds the customer and pays the shop less),
+        // never with cash from the drawer; "Paid by partner" is only for those orders.
+        const method = dto.method ?? (sale.partner ? 'DELIVERY_PARTNER' : 'CASH');
+        if (sale.partner && method !== 'DELIVERY_PARTNER') throw new BadRequestException(`A ${sale.partner.code} order is refunded by ${sale.partner.code}: use "Paid by partner", not ${method.toLowerCase().replace('_', ' ')}`);
+        if (!sale.partner && method === 'DELIVERY_PARTNER') throw new BadRequestException('"Paid by partner" is only for delivery partner orders');
         const refundNo = `${sale.receiptNo}-R${sale.refunds.length + 1}`;
 
         // Cashier controls: cashiers refund with a manager PIN (if the store says so). Voids are approved by void().
@@ -636,7 +642,7 @@ export class SalesService {
             refundNo,
             saleId,
             userId,
-            method: dto.method ?? 'CASH',
+            method,
             amount,
             restock: dto.restock ?? true,
             reason: opts.voidReason ? `Void: ${opts.voidReason}`.slice(0, 500) : dto.reason,
@@ -644,12 +650,12 @@ export class SalesService {
           },
         });
 
-        if (dto.method === 'VOUCHER') {
+        if (method === 'VOUCHER') {
           const vPay = sale.payments.find((x) => x.method === 'VOUCHER');
           if (!vPay?.reference) throw new BadRequestException('This sale was not paid with a voucher');
           await this.vouchers.refund(tx, vPay.reference, amount, { saleId, storeId: sale.storeId });
         }
-        if ((dto.method ?? 'CASH') === 'WALLET') {
+        if (method === 'WALLET') {
           const walletPay = sale.payments.find((x) => x.method === 'WALLET');
           if (!walletPay?.reference) throw new BadRequestException('This sale was not paid with a wallet card');
           await this.wallet.creditRefund(tx, walletPay.reference, amount, { saleId, storeId: sale.storeId, userId, reference: refund.refundNo });
@@ -700,8 +706,8 @@ export class SalesService {
           action: opts.voidReason ? 'VOID' : 'REFUND', storeId: sale.storeId, entityType: 'sale', entityId: sale.receiptNo, approvedBy,
           summary: opts.voidReason
             ? `Voided ${sale.receiptNo} (${amount.toFixed(2)}): ${opts.voidReason}${approvedBy ? `, approved by ${approvedBy.name}` : ''}`
-            : `Refund ${refundNo}: ${amount.toFixed(2)} by ${dto.method ?? 'CASH'}${dto.reason ? ` (${dto.reason})` : ''}${approvedBy ? `, approved by ${approvedBy.name}` : ''}`,
-          details: { refundNo, amount: amount.toFixed(2), method: dto.method ?? 'CASH', restock: dto.restock ?? true, items: refundItems.map((r) => ({ name: itemsById.get(r.saleItemId)!.name, quantity: r.quantity.toString() })) },
+            : `Refund ${refundNo}: ${amount.toFixed(2)} by ${method}${dto.reason ? ` (${dto.reason})` : ''}${approvedBy ? `, approved by ${approvedBy.name}` : ''}`,
+          details: { refundNo, amount: amount.toFixed(2), method, restock: dto.restock ?? true, items: refundItems.map((r) => ({ name: itemsById.get(r.saleItemId)!.name, quantity: r.quantity.toString() })) },
         });
 
         return tx.refund.findUniqueOrThrow({ where: { id: refund.id }, include: { items: true } });
