@@ -6,6 +6,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { brownConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { PriceHistoryService } from '../prices/price-history.module';
+import { GroupPricingService } from '../store-groups/group-pricing.service';
 import { BrownSyncDto } from './brown.dto';
 
 /** One menu item, as the POS needs it */
@@ -218,6 +219,7 @@ export class BrownService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly history: PriceHistoryService,
+    private readonly pricing: GroupPricingService,
   ) {}
 
   /** The address used when the Sync dialog leaves API URL empty. */
@@ -370,7 +372,10 @@ export class BrownService {
   }
 
   private async syncMenu(storeId: string, dto: BrownSyncDto): Promise<BrownSyncResult> {
-    const store = await this.prisma.store.findUniqueOrThrow({ where: { id: storeId }, select: { id: true, code: true, externalId: true } });
+    const store = await this.prisma.store.findUniqueOrThrow({ where: { id: storeId }, select: { id: true, code: true, externalId: true, groupId: true } });
+    // prices are set per store group: BROWN's prices for this outlet become its group's prices
+    if (!store.groupId) throw new BadRequestException(`Put ${store.code} in a store group first (Admin → Store groups): BROWN prices are saved to the store's group`);
+    const storeGroupId = store.groupId;
     const brownStoreId = dto.brownStoreId?.trim() || store.externalId;
     if (brownStoreId && brownStoreId !== store.externalId) {
       const other = await this.prisma.store.findFirst({ where: { externalId: brownStoreId, id: { not: storeId } }, select: { code: true } });
@@ -430,28 +435,37 @@ export class BrownService {
         const products = await tx.product.findMany({ where: { sku: { in: items.map((i) => i.sku) } }, select: { id: true, sku: true, sellPrice: true } });
         const prod = new Map(products.map((p) => [p.sku, p]));
 
-        // The store sells every item; its price is saved as the store's own price when it differs from the base price
-        const inv = await tx.inventory.findMany({ where: { storeId, productId: { in: products.map((p) => p.id) } }, select: { productId: true, isListed: true, priceOverride: true } });
+        // The store sells every item; its price is saved as the store group's price when it differs from the base price
+        const inv = await tx.inventory.findMany({ where: { storeId, productId: { in: products.map((p) => p.id) } }, select: { productId: true, isListed: true } });
         const invBy = new Map(inv.map((v) => [v.productId, v]));
+        const gp = await tx.groupPrice.findMany({ where: { groupId: storeGroupId, productId: { in: products.map((p) => p.id) } }, select: { productId: true, price: true } });
+        const gpBy = new Map(gp.map((g) => [g.productId, Number(g.price)]));
         let added = 0;
         let storePrices = 0;
-        const create: { storeId: string; productId: string; isListed: boolean; priceOverride: number | null }[] = [];
+        const create: { storeId: string; productId: string; isListed: boolean }[] = [];
         for (const i of items) {
           const p = prod.get(i.sku)!;
           const override = Math.abs(Number(p.sellPrice) - i.price) < 0.005 ? null : i.price;
           if (override !== null) storePrices++;
+          const had = gpBy.get(p.id) ?? null;
+          if (override === null && had !== null) await tx.groupPrice.delete({ where: { groupId_productId: { groupId: storeGroupId, productId: p.id } } });
+          else if (override !== null && (had === null || Math.abs(had - override) >= 0.005)) {
+            await tx.groupPrice.upsert({ where: { groupId_productId: { groupId: storeGroupId, productId: p.id } }, create: { groupId: storeGroupId, productId: p.id, price: override }, update: { price: override } });
+          }
           const v = invBy.get(p.id);
           if (!v) {
-            create.push({ storeId, productId: p.id, isListed: true, priceOverride: override });
+            create.push({ storeId, productId: p.id, isListed: true });
             added++;
-          } else if (!v.isListed || (v.priceOverride === null ? override !== null : override === null || Number(v.priceOverride) !== override)) {
-            if (!v.isListed) added++;
-            await tx.inventory.update({ where: { storeId_productId: { storeId, productId: p.id } }, data: { isListed: true, priceOverride: override } });
+          } else if (!v.isListed) {
+            added++;
+            await tx.inventory.update({ where: { storeId_productId: { storeId, productId: p.id } }, data: { isListed: true } });
           }
         }
         if (create.length) await tx.inventory.createMany({ data: create, skipDuplicates: true });
 
-        const optionsUpdated = await this.syncOptions(tx, storeId, items.filter((i) => i.hasDetail), prod);
+        const optionsUpdated = await this.syncOptions(tx, storeGroupId, items.filter((i) => i.hasDetail), prod);
+        // every store of the group gets the prices and options
+        await this.pricing.syncGroup(tx, [storeGroupId], products.map((p) => p.id));
 
         return { categoriesCreated, productsCreated: fresh.length, productsUpdated: updated, addedToStore: added, storePrices, optionsUpdated };
       },
@@ -465,10 +479,10 @@ export class BrownService {
    * Sizes, options and add-ons from the full BROWN menu:
    *  - option groups and options are found or created by name (Size: S/M/L; BROWN option groups; add-on groups)
    *  - each item offers exactly its BROWN groups (replacing the ones it had)
-   *  - this store's rows in product_options say which options the item offers here, at what price, and the default size
+   *  - the store group's rows in group_options say which options the item offers in its stores, at what price, and the default size
    * Changed items get a new updated_at, so cashier screens download them again.
    */
-  private async syncOptions(tx: Prisma.TransactionClient, storeId: string, items: BrownItem[], prod: Map<string, { id: string }>): Promise<number> {
+  private async syncOptions(tx: Prisma.TransactionClient, storeGroupId: string, items: BrownItem[], prod: Map<string, { id: string }>): Promise<number> {
     if (!items.length) return 0;
 
     // 1. Groups: Size (required), BROWN options (optional, one), add-ons (optional, several)
@@ -511,7 +525,7 @@ export class BrownService {
     const productIds = items.map((i) => prod.get(i.sku)!.id);
     const [links, rows] = await Promise.all([
       tx.productModifierGroup.findMany({ where: { productId: { in: productIds } }, orderBy: { sortOrder: 'asc' }, select: { productId: true, groupId: true } }),
-      tx.productOption.findMany({ where: { storeId, productId: { in: productIds } }, select: { id: true, productId: true, optionId: true, priceDelta: true, isDefault: true } }),
+      tx.groupOption.findMany({ where: { groupId: storeGroupId, productId: { in: productIds } }, select: { id: true, productId: true, optionId: true, priceDelta: true, isDefault: true } }),
     ]);
     const linksBy = new Map<string, string[]>();
     for (const l of links) linksBy.set(l.productId, [...(linksBy.get(l.productId) ?? []), l.groupId]);
@@ -545,30 +559,29 @@ export class BrownService {
         await tx.product.update({ where: { id: pid }, data: { updatedAt: new Date() } });
         itemChanged = true;
       }
-      // this store's options and prices
+      // the store group's options and prices
       const current = rowsBy.get(pid) ?? [];
       const stale = current.filter((r) => !desired.has(r.optionId)).map((r) => r.id);
       if (stale.length) {
-        await tx.productOption.deleteMany({ where: { id: { in: stale } } });
+        await tx.groupOption.deleteMany({ where: { id: { in: stale } } });
         itemChanged = true;
       }
-      const toCreate: Prisma.ProductOptionCreateManyInput[] = [];
+      const toCreate: Prisma.GroupOptionCreateManyInput[] = [];
       for (const [oid, want] of desired) {
         const row = current.find((r) => r.optionId === oid);
-        if (!row) toCreate.push({ productId: pid, optionId: oid, storeId, priceDelta: want.price, isDefault: want.isDefault });
+        if (!row) toCreate.push({ productId: pid, optionId: oid, groupId: storeGroupId, priceDelta: want.price, isDefault: want.isDefault });
         else if (Number(row.priceDelta) !== want.price || row.isDefault !== want.isDefault) {
-          await tx.productOption.update({ where: { id: row.id }, data: { priceDelta: want.price, isDefault: want.isDefault } });
+          await tx.groupOption.update({ where: { id: row.id }, data: { priceDelta: want.price, isDefault: want.isDefault } });
           itemChanged = true;
         }
       }
       if (toCreate.length) {
-        await tx.productOption.createMany({ data: toCreate, skipDuplicates: true });
+        await tx.groupOption.createMany({ data: toCreate, skipDuplicates: true });
         itemChanged = true;
       }
       if (itemChanged) changed.push(pid);
     }
-    // cashier screens of this store download changed items again
-    if (changed.length) await tx.inventory.updateMany({ where: { storeId, productId: { in: changed } }, data: { updatedAt: new Date() } });
+    // (the caller copies the group's options to its stores, so their cashier screens download them again)
     return changed.length;
   }
 

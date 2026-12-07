@@ -4,10 +4,11 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { assertStoreAccess, Principal } from '../common/principal';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateStoreWithProductsDto, UpdateStoreDto } from './stores.dto';
+import { GroupPricingService } from '../store-groups/group-pricing.service';
 
 @Injectable()
 export class StoresService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly pricing: GroupPricingService) {}
 
   list(p: Principal, includeInactive = false) {
     return this.prisma.store.findMany({
@@ -35,14 +36,20 @@ export class StoresService {
     return { ...store, staffCount: staff, productCount: products };
   }
 
-  /** A new store sells every active product, or the same products as another store (with its prices). */
+  /**
+   * A new store sells every active product, or the same products as another store, in the same store group
+   * (so at the same prices).
+   */
   async create({ copyProductsFrom, ...dto }: CreateStoreWithProductsDto) {
     return this.prisma.$transaction(async (tx) => {
-      const store = await tx.store.create({ data: { ...dto, kitchenStations: plainStations(dto.kitchenStations) }, omit: { receiptSeq: true } });
+      const from = copyProductsFrom ? await tx.store.findUnique({ where: { id: copyProductsFrom }, select: { groupId: true } }) : null;
+      const store = await tx.store.create({ data: { ...dto, groupId: from?.groupId ?? null, kitchenStations: plainStations(dto.kitchenStations) }, omit: { receiptSeq: true } });
       const listing = copyProductsFrom
-        ? await tx.inventory.findMany({ where: { storeId: copyProductsFrom, isListed: true }, select: { productId: true, priceOverride: true, reorderLevel: true } })
-        : (await tx.product.findMany({ where: { isActive: true }, select: { id: true } })).map((p) => ({ productId: p.id, priceOverride: null, reorderLevel: undefined }));
+        ? await tx.inventory.findMany({ where: { storeId: copyProductsFrom, isListed: true }, select: { productId: true, reorderLevel: true } })
+        : (await tx.product.findMany({ where: { isActive: true }, select: { id: true } })).map((p) => ({ productId: p.id, reorderLevel: undefined }));
       if (listing.length) await tx.inventory.createMany({ data: listing.map((l) => ({ ...l, storeId: store.id })) });
+      // the group's size and option prices (the price itself is set by the database trigger)
+      if (store.groupId) await this.pricing.sync(tx, [store.id]);
       return store;
     });
   }

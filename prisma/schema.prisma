@@ -116,13 +116,16 @@ model Store {
   voidNeedsApproval         Boolean @default(true) @map("void_needs_approval")
 
   /// Dual currency: riel per 1 USD (e.g. 4100). Empty = riel cash is off for this store.
-  khrRate              Int?     @map("khr_rate")
+  khrRate              Int?        @map("khr_rate")
   /// Cashiers need a manager PIN to take money out of the drawer (pay-out)
-  cashOutNeedsApproval Boolean  @default(true) @map("cash_out_needs_approval")
+  cashOutNeedsApproval Boolean     @default(true) @map("cash_out_needs_approval")
   /// Last Z report number of this store
-  zSeq                 Int      @default(0) @map("z_seq")
-  createdAt            DateTime @default(now()) @map("created_at")
-  updatedAt            DateTime @updatedAt @map("updated_at")
+  zSeq                 Int         @default(0) @map("z_seq")
+  /// The store group whose prices this store uses (one group per store). No group = the normal prices.
+  groupId              String?     @map("group_id") @db.Uuid
+  group                StoreGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  createdAt            DateTime    @default(now()) @map("created_at")
+  updatedAt            DateTime    @updatedAt @map("updated_at")
 
   users             StoreUser[]
   inventory         Inventory[]
@@ -141,7 +144,63 @@ model Store {
   productionBatches ProductionBatch[]
   wasteEntries      WasteEntry[]
 
+  @@index([groupId])
   @@map("stores")
+}
+
+/// Stores that share one price list, e.g. "Delivery partner" or "Roastery store". Prices are set per group,
+/// never per store. A product without a group price sells at its normal price in the group's stores.
+///
+/// The group prices are copied to each member store's inventory.price_override and product_options rows, which the
+/// POS, sales and online ordering read. A database trigger keeps price_override equal to the group price
+/// (see the store_groups migration); GroupPricingService.sync rewrites product_options.
+model StoreGroup {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String   @unique @db.VarChar(80)
+  note      String?  @db.VarChar(200)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  stores  Store[]
+  prices  GroupPrice[]
+  options GroupOption[]
+
+  @@map("store_groups")
+}
+
+/// A product's price in one store group (instead of its normal price)
+model GroupPrice {
+  groupId   String   @map("group_id") @db.Uuid
+  productId String   @map("product_id") @db.Uuid
+  price     Decimal  @db.Decimal(14, 2)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  group   StoreGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  product Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, productId])
+  @@index([productId])
+  @@map("group_prices")
+}
+
+/// The options one product offers in one store group, with their price (e.g. sizes S +0.00, M +0.50).
+/// Same meaning as ProductOption, for a group: copied to the ProductOption rows of every store in the group.
+model GroupOption {
+  id         String   @id @default(uuid()) @db.Uuid
+  groupId    String   @map("group_id") @db.Uuid
+  productId  String   @map("product_id") @db.Uuid
+  optionId   String   @map("option_id") @db.Uuid
+  priceDelta Decimal  @default(0) @map("price_delta") @db.Decimal(14, 2)
+  isDefault  Boolean  @default(false) @map("is_default")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  group   StoreGroup     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  product Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  option  ModifierOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, productId, optionId])
+  @@index([productId])
+  @@map("group_options")
 }
 
 model User {
@@ -261,6 +320,8 @@ model Product {
   wasteEntries      WasteEntry[]
   photo             ProductPhoto?
   priceChanges      PriceChange[]
+  groupPrices       GroupPrice[]
+  groupOptions      GroupOption[]
 
   @@index([categoryId])
   @@index([name])
@@ -284,17 +345,17 @@ model ProductPhoto {
 /// One product in one store: whether the store sells it, its stock level and optional own price.
 /// A store sells only the products that have a row here with isListed = true.
 model Inventory {
-  id            String   @id @default(uuid()) @db.Uuid
-  storeId       String   @map("store_id") @db.Uuid
-  productId     String   @map("product_id") @db.Uuid
-  quantity      Decimal  @default(0) @db.Decimal(14, 3)
-  reorderLevel  Decimal  @default(0) @map("reorder_level") @db.Decimal(14, 3)
-  priceOverride Decimal? @map("price_override") @db.Decimal(14, 2)
+  id            String    @id @default(uuid()) @db.Uuid
+  storeId       String    @map("store_id") @db.Uuid
+  productId     String    @map("product_id") @db.Uuid
+  quantity      Decimal   @default(0) @db.Decimal(14, 3)
+  reorderLevel  Decimal   @default(0) @map("reorder_level") @db.Decimal(14, 3)
+  priceOverride Decimal?  @map("price_override") @db.Decimal(14, 2)
   /// This store sells this product (shown on its POS, menu and product list). Turning it off keeps the stock.
-  isListed      Boolean  @default(true) @map("is_listed")
+  isListed      Boolean   @default(true) @map("is_listed")
   /// Last time this store sold the product (kept by checkout, for the Slow movers report)
   lastSoldAt    DateTime? @map("last_sold_at")
-  updatedAt     DateTime @updatedAt @map("updated_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
 
   store   Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
@@ -1052,6 +1113,7 @@ model ModifierOption {
   group          ModifierGroup    @relation(fields: [groupId], references: [id], onDelete: Cascade)
   effects        ModifierEffect[]
   productOptions ProductOption[]
+  groupOptions   GroupOption[]
 
   @@index([groupId])
   @@map("modifier_options")
@@ -1481,7 +1543,7 @@ model PriceChange {
   /// null when the product was created
   oldPrice  Decimal? @map("old_price") @db.Decimal(14, 2)
   newPrice  Decimal  @map("new_price") @db.Decimal(14, 2)
-  /// CREATE, EDIT, STORE_PRICE, SIZE_PRICES, BULK, SCHEDULED, BROWN_SYNC, IMPORT
+  /// CREATE, EDIT, STORE_PRICE (old), GROUP_PRICE, STORE_GROUP (a store joined / left a group), SIZE_PRICES, BULK, SCHEDULED, BROWN_SYNC, IMPORT
   source    String   @db.VarChar(30)
   userId    String?  @map("user_id") @db.Uuid
   userName  String?  @map("user_name") @db.VarChar(150)

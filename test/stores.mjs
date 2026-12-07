@@ -15,13 +15,13 @@ const pp01 = stores.find((s) => s.code === 'PP01'), pp02 = stores.find((s) => s.
 const sku = 'ST-' + Date.now();
 const inCatalog = async (store, id, token = admin) => (await call('GET', `/products/catalog?storeId=${store.id}`, { token })).j.products.some((p) => p.id === id);
 
-// 1. New product only in PP01 (own price) and SR01
+// 1. New product only in PP01 and SR01 (a store price sent with it is not used: prices are set per store group)
 const np = await call('POST', '/products', { token: admin, body: { sku, name: 'Store Test Juice', sellPrice: 2, stores: [{ storeId: pp01.id, price: 1.5 }, { storeId: sr01.id }] } });
 ok(np.s === 201, 'admin creates a product for PP01 and SR01 only');
 const id = np.j.id;
 ok(await inCatalog(pp01, id) && await inCatalog(sr01, id) && !(await inCatalog(pp02, id)), 'it is in the PP01 and SR01 POS catalogues, not in PP02');
 const l1 = (await call('GET', `/products/lookup?code=${sku}&storeId=${pp01.id}`, { token: admin })).j;
-ok(l1.price === '1.5' && l1.listed === true, `PP01 has its own price (${l1.price})`);
+ok(l1.price === '2' && l1.listed === true, `PP01 sells it at the normal price, not a store price (${l1.price})`);
 ok((await call('GET', `/products/lookup?code=${sku}&storeId=${sr01.id}`, { token: admin })).j.price === '2', 'SR01 uses the normal price');
 const l2 = await call('GET', `/products/lookup?code=${sku}&storeId=${pp02.id}`, { token: admin });
 ok(l2.s === 404 && /not sold in this store/.test(l2.j.message), `PP02 scan: "${l2.j.message}"`);
@@ -72,5 +72,7 @@ ok(st.s === 201 && nStore.productCount === activeCount, `new store sells every a
 const st2 = await call('POST', '/stores', { token: admin, body: { code: 'TC' + String(Date.now()).slice(-4), name: 'Copy Store', copyProductsFrom: pp01.id } });
 const cp = (await call('GET', `/products/lookup?code=${sku}&storeId=${st2.j.id}`, { token: admin })).j;
 const ppCount = (await call('GET', `/stores/${pp01.id}`, { token: admin })).j.productCount;
-ok(cp.price === '1.5' && (await call('GET', `/stores/${st2.j.id}`, { token: admin })).j.productCount === ppCount, 'copy from PP01: same products and prices');
+const ppPrice = (await call('GET', `/products/lookup?code=${sku}&storeId=${pp01.id}`, { token: admin })).j.price;
+ok(cp.price === ppPrice && (await call('GET', `/stores/${st2.j.id}`, { token: admin })).j.productCount === ppCount, 'copy from PP01: same products, same store group and prices');
+ok((await call('GET', `/stores/${st2.j.id}`, { token: admin })).j.groupId === ((await call('GET', `/stores/${pp01.id}`, { token: admin })).j.groupId ?? null), 'the copy is in the same store group as PP01');
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED'); process.exit(fails ? 1 : 0);

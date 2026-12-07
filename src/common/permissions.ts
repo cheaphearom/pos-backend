@@ -8,7 +8,8 @@
  * pos-frontend keeps the same list in src/utils/permissions.ts (labels for the tick boxes).
  */
 export const ADMIN_PERMISSIONS = {
-  products: 'Products & prices (new products, photos, size prices, bulk and scheduled prices, import)',
+  products: 'Products (new products, photos, normal prices, import)',
+  pricing: 'Store groups & group prices (groups, prices per group, size prices, bulk and scheduled price changes)',
   catalogue: 'Categories, drink options & recipes',
   marketing: 'Promotions, coupons & gift vouchers',
   wallet: 'Create wallet cards',

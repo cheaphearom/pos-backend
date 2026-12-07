@@ -44,6 +44,7 @@ import { ReportsModule } from './reports/reports.module';
 import { SalesModule } from './sales/sales.module';
 import { ShiftsModule } from './shifts/shifts.module';
 import { StoresModule } from './stores/stores.module';
+import { StoreGroupsModule } from './store-groups/store-groups.module';
 import { UsersModule } from './users/users.module';
 import { WebhooksModule } from './webhooks/webhooks.module';
 
@@ -58,6 +59,7 @@ import { WebhooksModule } from './webhooks/webhooks.module';
     AuthModule,
     UsersModule,
     StoresModule,
+    StoreGroupsModule,
     BrownModule,
     CategoriesModule,
     ProductsModule,

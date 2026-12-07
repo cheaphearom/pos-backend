@@ -22,12 +22,12 @@ export class SchedulePriceDto extends BulkPriceDto {
   runAt: string;
 }
 
-/** "+10%, rounded to 0.05, all stores" */
-export function priceChangeLabel(dto: BulkPriceDto, storeCode?: string | null) {
+/** "+10%, rounded to 0.05, all stores" / "…, group Delivery partner" */
+export function priceChangeLabel(dto: BulkPriceDto, where?: string | null) {
   const c = dto.change;
   const sign = c.value > 0 ? '+' : '';
   const what = c.type === 'PERCENT' ? `${sign}${c.value}%` : c.type === 'AMOUNT' ? `${sign}$${c.value}` : `set to $${c.value}`;
-  return `${what}${dto.round ? `, rounded to ${dto.round}` : ''}, ${dto.scope === 'ALL' ? 'all stores' : `store ${storeCode ?? ''}`}`.slice(0, 200);
+  return `${what}${dto.round ? `, rounded to ${dto.round}` : ''}, ${dto.scope === 'ALL' ? 'all stores' : dto.scope === 'GROUP' ? `group ${where ?? ''}` : `store ${where ?? ''}`}`.slice(0, 200);
 }
 
 const EVERY_MS = 60_000;
@@ -64,15 +64,15 @@ export class PriceScheduleService implements OnModuleInit, OnModuleDestroy {
     const { runAt: _r, ...request } = dto;
     const preview = await this.products.bulkPrice(request as BulkPriceDto, false); // same checks as Apply now
     if (!preview.changed) throw new BadRequestException('None of the ticked products would change');
-    const store = dto.scope === 'STORE' && dto.storeId ? await this.prisma.store.findUnique({ where: { id: dto.storeId }, select: { code: true } }) : null;
+    const group = dto.scope === 'GROUP' && dto.groupId ? await this.prisma.storeGroup.findUnique({ where: { id: dto.groupId }, select: { name: true } }) : null;
     const row = await this.prisma.priceSchedule.create({
       data: {
-        runAt, request: request as unknown as Prisma.InputJsonValue, label: priceChangeLabel(dto, store?.code), productCount: preview.changed,
+        runAt, request: request as unknown as Prisma.InputJsonValue, label: priceChangeLabel(dto, group?.name), productCount: preview.changed,
         createdById: p.id, createdByName: p.name,
       },
     });
     this.audit.add(p, {
-      action: 'PRODUCT_PRICES_SCHEDULED', entityType: 'price_schedule', entityId: row.id, storeId: dto.scope === 'STORE' ? dto.storeId : undefined,
+      action: 'PRODUCT_PRICES_SCHEDULED', entityType: 'price_schedule', entityId: row.id,
       summary: `Scheduled prices ${row.label} for ${preview.changed} product(s) at ${runAt.toISOString()}`,
     });
     return row;

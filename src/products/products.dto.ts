@@ -12,6 +12,7 @@ export class ProductStoreDto {
   @IsUUID()
   storeId: string;
 
+  /** Not used any more: prices are set per store group (kept so older imports still validate) */
   @IsOptional() @ValidateIf((_, v) => v !== null) @Type(() => Number) @IsNumber(money) @Min(0)
   price?: number | null;
 }
@@ -83,7 +84,7 @@ export class CreateProductDto {
   @IsOptional() @IsArray() @IsUUID('all', { each: true })
   modifierGroupIds?: string[];
 
-  /** New products only: the stores that sell it (and their own price). Leave out = every store. */
+  /** New products only: the stores that sell it (at their store group's price). Leave out = every store. */
   @IsOptional() @IsArray() @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => ProductStoreDto)
   stores?: ProductStoreDto[];
 }
@@ -123,7 +124,7 @@ export class ProductQueryDto extends PageQueryDto {
   listing?: 'listed' | 'unlisted' | 'all';
 }
 
-/** One size's full price in one store (null = this store does not offer the size) */
+/** One size's full price in one store group (null = the group does not offer the size) */
 export class SizePriceDto {
   @IsUUID()
   optionId: string;
@@ -132,18 +133,18 @@ export class SizePriceDto {
   price: number | null;
 }
 
-export class StoreSizePricesDto {
+export class GroupSizePricesDto {
   @IsUUID()
-  storeId: string;
+  groupId: string;
 
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(20) @ValidateNested({ each: true }) @Type(() => SizePriceDto)
   prices: SizePriceDto[];
 }
 
-/** Full prices per size (S / M / L) for each store */
+/** Full prices per size (S / M / L) for each store group */
 export class SetSizePricesDto {
-  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => StoreSizePricesDto)
-  stores: StoreSizePricesDto[];
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(200) @ValidateNested({ each: true }) @Type(() => GroupSizePricesDto)
+  groups: GroupSizePricesDto[];
 }
 
 export class PriceChangeDto {
@@ -159,9 +160,13 @@ export class BulkPriceDto {
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(500) @IsUUID('all', { each: true })
   productIds: string[];
 
-  /** ALL: normal price + every store's price and size prices. STORE: one store's prices only. */
-  @IsIn(['ALL', 'STORE'])
-  scope: 'ALL' | 'STORE';
+  /** ALL: normal price + every store group's price and size prices. GROUP: one group's prices only.
+   *  (STORE: price changes scheduled before store groups, applied to the store's group.) */
+  @IsIn(['ALL', 'GROUP', 'STORE'])
+  scope: 'ALL' | 'GROUP' | 'STORE';
+
+  @IsOptional() @IsUUID()
+  groupId?: string;
 
   @IsOptional() @IsUUID()
   storeId?: string;

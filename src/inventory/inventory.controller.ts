@@ -2,7 +2,7 @@
 // Proprietary and confidential: see the LICENSE file.
 import { Audit, fieldsOf, safeBody } from '../audit/audited';
 import { AuditService } from '../audit/audit.module';
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiSecurity, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { CurrentPrincipal, Roles, Scopes } from '../common/decorators';
@@ -65,6 +65,7 @@ export class InventoryController {
     @Param('productId', ParseUUIDPipe) productId: string,
     @Body() dto: UpdateInventoryDto,
   ) {
+    if (dto.priceOverride !== undefined && dto.priceOverride !== null) throw new BadRequestException('Prices are set per store group (Admin → Store groups), not per store');
     // its price, or whether the store sells it, can change what customers pay there
     if (dto.priceOverride === undefined && dto.isListed === undefined) return this.inventory.update(p, storeId, productId, dto);
     return this.history.track([productId], metaOf(p, 'STORE_PRICE'), () => this.inventory.update(p, storeId, productId, dto));

@@ -99,26 +99,26 @@ export class ProductsController {
     return this.products.lookup(p, code, storeId);
   }
 
-  /** Full price of each size (S / M / L) in each store */
+  /** Full price of each size (S / M / L): normal, and in each store group */
   @Scopes('products:read')
   @Get(':id/size-prices')
   sizePrices(@Param('id', ParseUUIDPipe) id: string) {
     return this.products.sizePrices(id);
   }
 
-  @Roles(Role.SUPER_ADMIN) @Permission('products')
+  @Roles(Role.SUPER_ADMIN) @Permission('pricing')
   @Scopes('products:write')
   @Put(':id/size-prices')
   async setSizePrices(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() dto: SetSizePricesDto) {
     const out = await this.history.track([id], metaOf(p, 'SIZE_PRICES'), () => this.products.setSizePrices(id, dto));
     const product = await this.products.get(p, id).catch(() => null);
     this.audit.add(p, { action: 'PRODUCT_SIZE_PRICES_CHANGED', entityType: 'product', entityId: product?.sku ?? id,
-      summary: `${product?.name ?? 'Product'}: size prices changed in ${dto.stores.length} store(s)` });
+      summary: `${product?.name ?? 'Product'}: size prices changed in ${dto.groups.length} store group(s)` });
     return out;
   }
 
   /** Scheduled price changes: waiting, done, failed and cancelled (latest 100). */
-  @Roles(Role.SUPER_ADMIN) @Permission('products')
+  @Roles(Role.SUPER_ADMIN) @Permission('pricing')
   @Scopes('products:read')
   @Get('price-schedules')
   priceSchedules() {
@@ -142,7 +142,7 @@ export class ProductsController {
   }
 
   /** Bulk price change: what would change (nothing is saved). */
-  @Roles(Role.SUPER_ADMIN) @Permission('products')
+  @Roles(Role.SUPER_ADMIN) @Permission('pricing')
   @Scopes('products:write')
   @Post('bulk-price/preview')
   @HttpCode(200)
@@ -151,24 +151,24 @@ export class ProductsController {
   }
 
   /** Bulk price change: apply it (all products in one go) and record it in the audit log. */
-  @Roles(Role.SUPER_ADMIN) @Permission('products')
+  @Roles(Role.SUPER_ADMIN) @Permission('pricing')
   @Scopes('products:write')
   @Post('bulk-price')
   @HttpCode(200)
   async bulkPrice(@CurrentPrincipal() p: Principal, @Body() dto: BulkPriceDto) {
-    const code = dto.scope === 'STORE' && dto.storeId ? (await this.prisma.store.findUnique({ where: { id: dto.storeId }, select: { code: true } }))?.code : undefined;
-    const out = await this.products.bulkPrice(dto, true, metaOf(p, 'BULK', priceChangeLabel(dto, code)));
-    const label = priceChangeLabel(dto, out.rows.find((r) => r.stores[0])?.stores[0]?.code);
+    const name = dto.scope === 'GROUP' && dto.groupId ? (await this.prisma.storeGroup.findUnique({ where: { id: dto.groupId }, select: { name: true } }))?.name : undefined;
+    const out = await this.products.bulkPrice(dto, true, metaOf(p, 'BULK', priceChangeLabel(dto, name)));
+    const label = priceChangeLabel(dto, name);
     this.audit.add(p, {
-      action: 'PRODUCT_PRICES_BULK', entityType: 'product', storeId: dto.scope === 'STORE' ? dto.storeId : undefined,
+      action: 'PRODUCT_PRICES_BULK', entityType: 'product',
       summary: `Prices ${label}: ${out.changed} product(s)${out.skipped ? `, ${out.skipped} skipped` : ''}`,
       details: out.rows.filter((r) => !r.skipped).slice(0, 100).map((r) => ({
         sku: r.sku,
         normal: r.normal ? `${r.normal.before} -> ${r.normal.after}` : undefined,
-        stores: r.stores
+        groups: r.groups
           .map((st) => (st.sizes
-            ? `${st.code}: ${st.sizes.filter((z) => z.before !== null).map((z) => `${z.name} ${z.before}->${z.after}`).join(', ')}`
-            : `${st.code}: ${st.before}->${st.after}`))
+            ? `${st.name}: ${st.sizes.filter((z) => z.before !== null).map((z) => `${z.name} ${z.before}->${z.after}`).join(', ')}`
+            : `${st.name}: ${st.before}->${st.after}`))
           .join(' | '),
       })),
     });
@@ -176,14 +176,14 @@ export class ProductsController {
   }
 
   /** Schedule a bulk price change for later (applied by the server at runAt). */
-  @Roles(Role.SUPER_ADMIN) @Permission('products')
+  @Roles(Role.SUPER_ADMIN) @Permission('pricing')
   @Scopes('products:write')
   @Post('bulk-price/schedule')
   schedulePrices(@CurrentPrincipal() p: Principal, @Body() dto: SchedulePriceDto) {
     return this.schedules.create(p, dto);
   }
 
-  @Roles(Role.SUPER_ADMIN) @Permission('products')
+  @Roles(Role.SUPER_ADMIN) @Permission('pricing')
   @Scopes('products:write')
   @Post('price-schedules/:id/cancel')
   @HttpCode(200)
