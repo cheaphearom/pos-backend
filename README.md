@@ -116,10 +116,19 @@ npm run test:smoke
 npm run test:stores
 ```
 
+```bash
+npm run test:store-groups
+```
+
+```bash
+npm run test:partners
+```
+
 `npm test` runs the unit tests (prices, promotions, coupons, recipes, riel rounding, KHQR, logging and privacy,
 monitoring, fault injection). `npm run test:smoke` is the end-to-end test of the whole API (about 300 checks); it
 needs the API running on fresh demo data (`npm run db:reset`), and so does `npm run test:stores` (products per
-store). The browser tests are in pos-frontend
+store). `npm run test:store-groups` (prices by store group) and `npm run test:partners` (delivery partners) need
+the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
 (`npm run test:monitor` there checks the System monitor page).
 
 The anomaly detector's tests are in the ml-detector repository.
@@ -131,13 +140,52 @@ There is one product list for all stores, and each store sells only its own prod
 
 - `isListed`: the store sells the product. Off = not on its POS, menu, product list or stock page; a new sale is
   refused (a sale already made offline is still accepted). The stock is kept.
-- `priceOverride`: the store's own price; empty = the product's selling price.
 
-A new product is sold in the stores given in `stores` (`[{ "storeId", "price" }]`), or in every store when it is
+Prices are not set per store: see **Prices by store group** below. A store price sent as `priceOverride` is
+refused (400).
+
+A new product is sold in the stores given in `stores` (`[{ "storeId" }]`), or in every store when it is
 left out (as before, so integrations keep working). A new store sells every active product, or the same products
-and prices as another store (`copyProductsFrom`). `GET /products?storeId=…&listing=listed|unlisted` lists what a
-store sells or does not sell. Receiving or transferring stock of a product into a store that has never had it
-also lists it there.
+as another store and joins the same store group (`copyProductsFrom`). `GET /products?storeId=…&listing=listed|unlisted`
+lists what a store sells or does not sell. Receiving or transferring stock of a product into a store that has never
+had it also lists it there.
+
+## Prices by store group
+
+Stores that share one price list are put in a **store group** (e.g. CITY · City stores, TOUR · Tourist area).
+Each store is in at most one group; each group has a unique short `code` and a `name`.
+
+- A product's price in a group (and its size prices) is set on the product screen, or with
+  `PUT /store-groups/products/{productId}` and `PUT /products/{id}/size-prices`. No group price = the normal
+  selling price. A store without a group sells at the normal prices.
+- `GET/POST/PATCH/DELETE /store-groups`, and `PUT /store-groups/stores/{storeId}` to put a store in a group (or
+  take it out). When the store's old prices differ from the group's, `GET /store-groups/{id}/join-preview` lists
+  them and `keepStorePrices` chooses which ones the group takes.
+- The group prices are copied into each member store's `inventory.price_override` and `product_options` rows
+  (a database trigger and `GroupPricingService.sync`), so the POS, sales and online ordering read them as before.
+
+## Delivery partners
+
+Orders from delivery partners (Grab, foodpanda, Nham24…) are entered at the POS like a sale.
+
+- **Partners**: `GET /delivery-partners` (every user: the POS shows the active ones);
+  `POST`, `PATCH /{id}` (code, name, on/off, order) and `DELETE /{id}` (only without orders; otherwise turn it off).
+- **Partner prices** per store group, including size prices: `GET/PUT /delivery-partners/products/{productId}`
+  (`{ "rows": [{ "partnerId", "groupId", "price" | "sizes" }] }`; `null` = the group's walk-in price).
+  Price of a partner order: **partner × group price → store group price → normal price**. A partner's size rows
+  replace the group's rows for that option group.
+- **A partner order**: `POST /sales` with `partnerId` and `partnerOrderNo` (required; the same number twice for one
+  partner is refused, except for sales synced from an offline till). The API prices it with the partner's prices
+  and saves it as order type `DELIVERY`. It is paid with the method `DELIVERY_PARTNER` ("Paid by partner"): the
+  partner settles later, so it is not counted in the shift's cash. That method is refused on walk-in sales.
+- The POS catalogue (`GET /products/catalog`) includes the partner list and each product's partner prices in the
+  store's group, so offline tills price partner orders too.
+- Bulk and scheduled price changes accept `scope: "PARTNER"` with `partnerId` and `groupId`.
+- `GET /sales?partnerId=…` lists one partner's orders; `GET /reports/partners` gives orders, net sales and what each
+  partner owes (paid by partner, after refunds), per store.
+- Changes are in the audit log (`PARTNER_*`). Partner price changes are not in the store price history.
+
+Managing store groups, partners and their prices needs a super admin, or an admin with the `pricing` permission.
 
 ## Rules shared with the frontend
 
@@ -171,7 +219,7 @@ same strings as the SDK's own test cases.
 | Role | Can do |
 |---|---|
 | **SUPER_ADMIN** | Everything in every store: stores, products, prices, users, API keys, webhooks |
-| **STORE_MANAGER** | In their stores: which products the store sells, store prices, stock, transfers, refunds, reports, manage cashiers |
+| **STORE_MANAGER** | In their stores: which products the store sells, stock, transfers, refunds, reports, manage cashiers |
 | **CASHIER** | In their stores: sell, open and close their own shift, look up products and customers |
 
 Every request is checked against the stores the user is assigned to. A cashier in PP01 cannot read or sell in SR01.
@@ -191,8 +239,8 @@ Set `ALLOW_NEGATIVE_STOCK=true` to allow selling below zero.
 **Stock ledger.** Every stock change (sale, refund, purchase, adjustment, transfer) is written to
 `stock_movements` with the balance after it, so stock can always be audited.
 
-**Prices.** Each product has one default price, and a store can override it (`PUT /inventory/:storeId/:productId`).
-Prices exclude tax. Each store has its own tax rate, and products can be marked non-taxable.
+**Prices.** Each product has one normal price; a store group can have its own price, and a delivery partner its
+own price per group (see above). Prices exclude tax. Each store has its own tax rate, and products can be marked non-taxable.
 A sale-level discount is spread across the lines so the tax stays correct (see `src/sales/pricing.ts`).
 
 **Loyalty.** Customers are shared by all stores. They earn `LOYALTY_EARN_RATE` points per 1 currency unit paid,
@@ -204,6 +252,7 @@ The destination store confirms with `/receive`, or `/cancel` puts the stock back
 
 **Shifts.** A cashier opens a shift with the opening cash and closes it with the counted cash.
 The API calculates the expected cash (opening + cash sales − change − cash refunds) and the difference.
+"Paid by partner" (delivery partner orders) is not cash and is not counted.
 
 ## Integration API (for other systems)
 
