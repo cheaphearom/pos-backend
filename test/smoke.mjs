@@ -38,7 +38,7 @@ const pp01 = stores.find((s) => s.code === 'PP01'), pp02 = stores.find((s) => s.
 const water = (await call('GET', `/products/lookup?code=885000000001&storeId=${pp01.id}`, { token: cashier })).j;
 ok(water.name === 'Mineral Water 500ml' && water.price === '0.35', `barcode lookup (${water.name}, price ${water.price}, stock ${water.stock})`);
 const srWater = (await call('GET', `/products/lookup?code=SKU-0001&storeId=${sr01.id}`, { token: admin })).j;
-ok(srWater.price === '0.39', `store price override in SR01 = ${srWater.price}`);
+ok(srWater.price === '0.39', `group price (Tourist area) in SR01 = ${srWater.price}`);
 ok((await call('GET', `/products/lookup?code=SKU-0001&storeId=${sr01.id}`, { token: cashier })).s === 403, 'cashier blocked from other store');
 
 const cust = (await call('GET', '/customers/lookup?code=012345678', { token: cashier })).j;

@@ -25,7 +25,7 @@ export class UpdateInventoryDto {
   @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 3 }) @Min(0)
   reorderLevel?: number;
 
-  /** Store-specific selling price. Send null to use the product's default price. */
+  /** Not accepted any more: prices are set per store group (null clears an old store price) */
   @IsOptional() @ValidateIf((_, v) => v !== null) @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0)
   priceOverride?: number | null;
 

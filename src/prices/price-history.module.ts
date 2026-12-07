@@ -18,7 +18,7 @@ import { pageArgs, toPage } from '../common/pagination';
 import { assertStoreAccess, Principal } from '../common/principal';
 import { PrismaService } from '../prisma/prisma.service';
 
-export type PriceSource = 'CREATE' | 'EDIT' | 'STORE_PRICE' | 'SIZE_PRICES' | 'BULK' | 'SCHEDULED' | 'BROWN_SYNC' | 'IMPORT';
+export type PriceSource = 'CREATE' | 'EDIT' | 'STORE_PRICE' | 'GROUP_PRICE' | 'STORE_GROUP' | 'SIZE_PRICES' | 'BULK' | 'SCHEDULED' | 'BROWN_SYNC' | 'IMPORT';
 export interface PriceMeta { source: PriceSource; userId?: string | null; userName?: string | null; note?: string | null }
 interface PricePoint { productId: string; storeId: string | null; optionId: string | null; sizeName: string | null; price: number }
 export type PriceSnapshot = Map<string, PricePoint>;

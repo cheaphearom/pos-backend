@@ -47,6 +47,13 @@ async function main() {
   for (const s of STORES) {
     stores.push(await prisma.store.upsert({ where: { code: s.code }, update: s, create: s }));
   }
+  // Prices are set per store group. Siem Reap is a tourist area: its group sells slightly higher.
+  const tourist = await prisma.storeGroup.upsert({ where: { name: 'Tourist area' }, update: {}, create: { name: 'Tourist area', note: 'Siem Reap: prices about 10% higher' } });
+  const city = await prisma.storeGroup.upsert({ where: { name: 'City stores' }, update: {}, create: { name: 'City stores', note: 'Phnom Penh: normal prices' } });
+  for (const st of stores) {
+    const groupId = st.code === 'SR01' ? tourist.id : city.id;
+    if (!st.groupId) await prisma.store.update({ where: { id: st.id }, data: { groupId } });
+  }
 
   const user = (email: string, fullName: string, role: Role, storeIds: string[]) =>
     prisma.user.upsert({
@@ -83,15 +90,16 @@ async function main() {
           costPrice: cost, sellPrice: price, categoryId: category.id,
         },
       });
+      const touristPrice = Math.round(price * 1.1 * 100) / 100;
+      await prisma.groupPrice.upsert({ where: { groupId_productId: { groupId: tourist.id, productId: product.id } }, update: {}, create: { groupId: tourist.id, productId: product.id, price: touristPrice } });
       for (const [i, store] of stores.entries()) {
         const quantity = 20 + ((n * 7 + i * 13) % 80);
         const existing = await prisma.inventory.findUnique({ where: { storeId_productId: { storeId: store.id, productId: product.id } } });
         if (existing) continue;
         await prisma.inventory.create({
           data: {
+            // the price comes from the store's group (database trigger)
             storeId: store.id, productId: product.id, quantity, reorderLevel: 15,
-            // Siem Reap is a tourist area: slightly higher prices
-            priceOverride: store.code === 'SR01' ? Math.round(price * 1.1 * 100) / 100 : null,
           },
         });
         await prisma.stockMovement.create({
