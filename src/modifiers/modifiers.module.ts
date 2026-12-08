@@ -84,8 +84,8 @@ export class ModifiersService {
       // prices set for a store group, a store or a delivery partner would still be charged
       if (id) {
         const where = { option: { groupId: id, isActive: true }, priceDelta: { not: 0 } };
-        const [g, s, p] = await Promise.all([this.prisma.groupOption.count({ where }), this.prisma.productOption.count({ where }), this.prisma.partnerOption.count({ where })]);
-        if (g + s + p) throw new BadRequestException('Some options of this group have prices for a store group, a store or a delivery partner. Keep it an add-on, or set those prices to 0 first.');
+        const [g, s, p, t] = await Promise.all([this.prisma.groupOption.count({ where }), this.prisma.productOption.count({ where }), this.prisma.partnerOption.count({ where }), this.prisma.saleTypeOption.count({ where })]);
+        if (g + s + p + t) throw new BadRequestException('Some options of this group have prices for a store group, a store, a delivery partner or a sale type. Keep it an add-on, or set those prices to 0 first.');
       }
     }
     if (type === OptionGroupType.SIZE) {

@@ -14,6 +14,7 @@ import { valueOfPoints } from '../customers/loyalty';
 import { normalizePhone } from '../customers/phone';
 import { MemberAuthService, MemberModule } from '../member/member.module';
 import { KhqrService, PaymentsModule } from '../payments/payments.module';
+import { mergeOptions } from '../partners/partner-pricing';
 import { PrismaService } from '../prisma/prisma.service';
 import { SalesModule } from '../sales/sales.module';
 import { SalesService } from '../sales/sales.service';
@@ -101,6 +102,9 @@ export class OnlineOrdersService {
         inventory: { where: { storeId: store.id }, select: { priceOverride: true, quantity: true } }, trackStock: true,
         modifierGroups: { orderBy: { sortOrder: 'asc' }, select: { groupId: true } },
         productOptions: { where: { storeId: store.id }, select: { optionId: true, priceDelta: true, isDefault: true, option: { select: { groupId: true } } } },
+        // the app price in this store's group (sale type APP), with its size / add-on prices
+        saleTypePrices: { where: { saleType: 'APP', groupId: store.groupId ?? '00000000-0000-0000-0000-000000000000' }, select: { price: true } },
+        saleTypeOptions: { where: { saleType: 'APP', groupId: store.groupId ?? '00000000-0000-0000-0000-000000000000', option: { group: { type: { not: 'MODIFIER' } } } }, select: { optionId: true, priceDelta: true, isDefault: true, option: { select: { groupId: true } } } },
       },
       orderBy: { name: 'asc' },
     });
@@ -117,10 +121,14 @@ export class OnlineOrdersService {
       categories,
       // a modifier (sugar, ice) never changes the price
       groups: groups.map(({ options, id, name, type, minSelect, maxSelect }) => ({ id, name, type, minSelect, maxSelect, options: type === 'MODIFIER' ? options.map((o) => ({ ...o, priceDelta: '0' })) : options })),
-      products: products.map(({ inventory, sellPrice, modifierGroups, trackStock, productOptions, ...p }) => ({
+      products: products.map(({ inventory, sellPrice, modifierGroups, trackStock, productOptions, saleTypePrices, saleTypeOptions, ...p }) => ({
         ...p,
-        optionPrices: productOptions.map((o) => ({ optionId: o.optionId, groupId: o.option.groupId, price: o.priceDelta, isDefault: o.isDefault })),
-        price: inventory[0]?.priceOverride ?? sellPrice,
+        // the app's size / add-on rows replace the store's rows of those option groups (same as at checkout)
+        optionPrices: mergeOptions(
+          productOptions.map((o) => ({ optionId: o.optionId, groupId: o.option.groupId, price: o.priceDelta, isDefault: o.isDefault })),
+          saleTypeOptions.map((o) => ({ optionId: o.optionId, groupId: o.option.groupId, price: o.priceDelta, isDefault: o.isDefault })),
+        ),
+        price: saleTypePrices[0]?.price ?? inventory[0]?.priceOverride ?? sellPrice,
         soldOut: trackStock && Number(inventory[0]?.quantity ?? 0) <= 0,
         modifierGroupIds: modifierGroups.map((g) => g.groupId),
       })),

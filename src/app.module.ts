@@ -45,6 +45,7 @@ import { SalesModule } from './sales/sales.module';
 import { ShiftsModule } from './shifts/shifts.module';
 import { StoresModule } from './stores/stores.module';
 import { PartnersModule } from './partners/partners.module';
+import { SaleTypePricesModule } from './prices/sale-type-prices.module';
 import { StoreGroupsModule } from './store-groups/store-groups.module';
 import { UsersModule } from './users/users.module';
 import { WebhooksModule } from './webhooks/webhooks.module';
@@ -62,6 +63,7 @@ import { WebhooksModule } from './webhooks/webhooks.module';
     StoresModule,
     StoreGroupsModule,
     PartnersModule,
+    SaleTypePricesModule,
     BrownModule,
     CategoriesModule,
     ProductsModule,

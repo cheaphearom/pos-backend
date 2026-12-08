@@ -2,8 +2,9 @@
 // Proprietary and confidential: see the LICENSE file.
 import { mergeOptions, PartnerSet, partnerPricesFor } from '../partners/partner-pricing';
 import { productOptionsFor } from '../modifiers/product-options';
+import { saleTypeOf, saleTypePricesFor } from '../prices/sale-type-pricing';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, Role } from '@prisma/client';
+import { Prisma, Role, SaleType } from '@prisma/client';
 import { ApprovalsService, AuditService } from '../audit/audit.module';
 import { changePoints, pointsForAmount, valueOfPoints } from '../customers/loyalty';
 import { dateFilter } from '../common/date-range';
@@ -133,7 +134,9 @@ export class SalesService {
     }
     if (!partner && dto.payments.some((x) => x.method === 'DELIVERY_PARTNER')) throw new BadRequestException('"Paid by partner" is only for delivery partner orders');
 
-    const { lines, usage, coupon, priced } = await this.buildPricing({ ...dto, partnerId: partner?.id }, store, offlineAt);
+    // the sale type sets the price: dine-in, take-away or app (online order); a partner order uses the partner's prices
+    const saleType = saleTypeOf({ partner: !!partner, online: !!dto.onlineOrderId, orderType: dto.orderType ?? (store.hasKitchen ? 'TAKEAWAY' : 'RETAIL') });
+    const { lines, usage, coupon, priced } = await this.buildPricing({ ...dto, partnerId: partner?.id }, store, offlineAt, { saleType });
 
     // Cashier controls: a manual discount above the store's limit needs a manager PIN (promotions,
     // coupons and points do not count: they follow their own rules).
@@ -381,7 +384,7 @@ export class SalesService {
     dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId' | 'discount' | 'discountPercent' | 'partnerId'>,
     store: { taxRate: Prisma.Decimal; groupId?: string | null },
     offlineAt?: Date,
-    opts: { online?: boolean } = {},
+    opts: { online?: boolean; saleType?: SaleType | null } = {},
   ) {
     // Load products with this store's price.
     const productIds = [...new Set(dto.items.map((i) => i.productId))];
@@ -413,7 +416,10 @@ export class SalesService {
     // This store's own options per product (sizes with their price, the BROWN options a drink offers)
     const ownOptions = await productOptionsFor(this.prisma, dto.storeId, productIds);
     // Delivery partner order: the partner's prices in the store's group (none: the walk-in price)
-    const partnerSets = dto.partnerId ? await partnerPricesFor(this.prisma, dto.partnerId, store.groupId ?? null, productIds) : new Map<string, PartnerSet>();
+    // Otherwise the sale type's prices in the group (dine-in, take-away, app; none: the walk-in price)
+    const partnerSets = dto.partnerId
+      ? await partnerPricesFor(this.prisma, dto.partnerId, store.groupId ?? null, productIds)
+      : await saleTypePricesFor(this.prisma, opts.saleType ?? (opts.online ? 'APP' : null), store.groupId ?? null, productIds);
 
     const baseLines = dto.items.map((i) => {
       const prod = byId.get(i.productId)!;
@@ -489,9 +495,9 @@ export class SalesService {
   }
 
   /** Price a basket without saving anything (online ordering shows this before payment). */
-  async quote(dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId'>, opts: { online?: boolean } = {}) {
+  async quote(dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId'>, opts: { online?: boolean; saleType?: SaleType | null } = {}) {
     const store = await this.prisma.store.findUniqueOrThrow({ where: { id: dto.storeId } });
-    const { lines, priced, coupon } = await this.buildPricing(dto, store, undefined, opts);
+    const { lines, priced, coupon } = await this.buildPricing(dto, store, undefined, { ...opts, saleType: opts.online ? 'APP' : opts.saleType });
     return {
       lines: lines.map((l, i) => ({
         productId: l.prod.id, name: l.prod.name, nameKm: l.prod.nameKm, quantity: l.item.quantity, unitPrice: l.unitPrice, modifiers: l.modifiers, note: l.item.note ?? null,
