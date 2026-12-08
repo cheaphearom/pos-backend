@@ -128,11 +128,15 @@ npm run test:partners
 npm run test:option-types
 ```
 
+```bash
+npm run test:sale-type-prices
+```
+
 `npm test` runs the unit tests (prices, promotions, coupons, recipes, riel rounding, KHQR, logging and privacy,
 monitoring, fault injection). `npm run test:smoke` is the end-to-end test of the whole API (about 300 checks); it
 needs the API running on fresh demo data (`npm run db:reset`), and so does `npm run test:stores` (products per
-store). `npm run test:store-groups` (prices by store group) `npm run test:partners` (delivery partners) and `npm run test:option-types`
-(size / modifier / add-on) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
+store). `npm run test:store-groups` (prices by store group) `npm run test:partners` (delivery partners) `npm run test:option-types`
+(size / modifier / add-on) and `npm run test:sale-type-prices` (dine-in / take-away / app prices) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
 (`npm run test:monitor` there checks the System monitor page).
 
 The anomaly detector's tests are in the ml-detector repository.
@@ -167,6 +171,26 @@ Each store is in at most one group; each group has a unique short `code` and a `
   them and `keepStorePrices` chooses which ones the group takes.
 - The group prices are copied into each member store's `inventory.price_override` and `product_options` rows
   (a database trigger and `GroupPricingService.sync`), so the POS, sales and online ordering read them as before.
+
+## Prices by sale type (dine-in, take-away, app)
+
+In a store group, a product can have its own price for each **sale type**: `DINE_IN`, `TAKEAWAY` and `APP` (orders
+from the ordering app), e.g. dine-in $2.50, take-away $2.40, app $2.60. Its sizes and add-ons can have their own
+sale type prices too; modifiers (sugar, ice) stay free. No sale type price = the group's walk-in price.
+
+- Price order at the POS and at checkout: delivery partner price → sale type price → store group price → normal price.
+- Which sale type a sale uses: an online order (`onlineOrderId`, the app's menu and quote) → `APP`; order type
+  `DINE_IN` / `TAKEAWAY` → that one. Delivery partner orders and other order types (retail, pickup at the counter)
+  use none. A store without a kitchen sends no order type, so it sells at the walk-in price.
+- `GET /sale-type-prices/products/{productId}`: every group's walk-in prices and its rows per sale type.
+  `PUT` the same path with `rows: [{ saleType, groupId, price | sizes[], addons[] }]` (only the rows sent; `null` =
+  the walk-in price). Super admins, or admins with the "pricing" permission.
+- Stored in `sale_type_prices` (the price; for a sized drink the smallest size) and `sale_type_options` (size and
+  add-on differences). Like delivery partner rows, an option group with rows replaces the walk-in rows of that
+  group, so every option it offers is written; an empty box takes the walk-in price at the time it is saved.
+- The POS catalogue (`/products/catalog`) carries each product's `saleTypePrices` for the store's group, so the till
+  prices the cart offline too and prices it again when the cashier switches between Takeaway and Dine-in.
+- Not yet: bulk price changes, scheduled changes and the price history do not include sale type prices.
 
 ## Drink option types
 

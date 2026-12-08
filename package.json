@@ -15,6 +15,7 @@
     "test:store-groups": "node test/store-groups.mjs",
     "test:partners": "node test/partners.mjs",
     "test:option-types": "node test/option-types.mjs",
+    "test:sale-type-prices": "node test/sale-type-prices.mjs",
     "load": "node scripts/load.mjs",
     "chaos": "node scripts/chaos.mjs",
     "postinstall": "prisma generate",

@@ -45,12 +45,13 @@ export class ProductsService {
       select: { group: { select: { id: true, name: true, options: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], select: { id: true, name: true, priceDelta: true, isDefault: true } } } } },
     });
     if (!link) return null;
-    const [used, gused, pused] = await Promise.all([
+    const [used, gused, pused, tused] = await Promise.all([
       this.prisma.productOption.findMany({ where: { productId, option: { groupId: link.group.id } }, select: { optionId: true }, distinct: ['optionId'] }),
       this.prisma.groupOption.findMany({ where: { productId, option: { groupId: link.group.id } }, select: { optionId: true }, distinct: ['optionId'] }),
       this.prisma.partnerOption.findMany({ where: { productId, option: { groupId: link.group.id } }, select: { optionId: true }, distinct: ['optionId'] }),
+      this.prisma.saleTypeOption.findMany({ where: { productId, option: { groupId: link.group.id } }, select: { optionId: true }, distinct: ['optionId'] }),
     ]);
-    const usedIds = new Set([...used, ...gused, ...pused].map((u) => u.optionId));
+    const usedIds = new Set([...used, ...gused, ...pused, ...tused].map((u) => u.optionId));
     // BROWN drinks use some sizes of the group (S, M, L): show only those; otherwise every size
     const options = usedIds.size ? link.group.options.filter((o) => usedIds.has(o.id)) : link.group.options;
     return { ...link.group, options };
@@ -367,6 +368,9 @@ export class ProductsService {
         // delivery partner prices in this store's group
         partnerPrices: { where: { groupId: groupId ?? '00000000-0000-0000-0000-000000000000' }, select: { partnerId: true, price: true } },
         partnerOptions: { where: { groupId: groupId ?? '00000000-0000-0000-0000-000000000000' }, select: { partnerId: true, optionId: true, priceDelta: true, isDefault: true, option: { select: { groupId: true } } } },
+        // dine-in / take-away / app prices in this store's group
+        saleTypePrices: { where: { groupId: groupId ?? '00000000-0000-0000-0000-000000000000' }, select: { saleType: true, price: true } },
+        saleTypeOptions: { where: { groupId: groupId ?? '00000000-0000-0000-0000-000000000000', option: { group: { type: { not: 'MODIFIER' } } } }, select: { saleType: true, optionId: true, priceDelta: true, isDefault: true, option: { select: { groupId: true } } } },
       },
       orderBy: { name: 'asc' },
     });
@@ -376,13 +380,19 @@ export class ProductsService {
       serverTime,
       full: !sinceDate,
       partners,
-      products: rows.map(({ inventory, sellPrice, modifierGroups, isIngredient, productOptions, partnerPrices, partnerOptions, ...r }) => ({
+      products: rows.map(({ inventory, sellPrice, modifierGroups, isIngredient, productOptions, partnerPrices, partnerOptions, saleTypePrices, saleTypeOptions, ...r }) => ({
         ...r,
         // partner orders: the partner's price (null = the walk-in price) and its own size / option rows
         partnerPrices: [...new Set([...partnerPrices, ...partnerOptions].map((x) => x.partnerId))].map((partnerId) => ({
           partnerId,
           price: partnerPrices.find((x) => x.partnerId === partnerId)?.price ?? null,
           optionPrices: partnerOptions.filter((o) => o.partnerId === partnerId).map((o) => ({ optionId: o.optionId, groupId: o.option.groupId, price: o.priceDelta, isDefault: o.isDefault })),
+        })),
+        // dine-in / take-away / app orders: the sale type's price (null = the walk-in price) and its size / add-on rows
+        saleTypePrices: [...new Set([...saleTypePrices, ...saleTypeOptions].map((x) => x.saleType))].map((saleType) => ({
+          saleType,
+          price: saleTypePrices.find((x) => x.saleType === saleType)?.price ?? null,
+          optionPrices: saleTypeOptions.filter((o) => o.saleType === saleType).map((o) => ({ optionId: o.optionId, groupId: o.option.groupId, price: o.priceDelta, isDefault: o.isDefault })),
         })),
         // this store's own options (sizes with their price, which options the drink offers)
         optionPrices: productOptions.map((o) => ({ optionId: o.optionId, groupId: o.option.groupId, price: o.priceDelta, isDefault: o.isDefault })),

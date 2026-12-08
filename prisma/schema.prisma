@@ -164,11 +164,13 @@ model StoreGroup {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  stores         Store[]
-  prices         GroupPrice[]
-  options        GroupOption[]
-  partnerPrices  PartnerPrice[]
-  partnerOptions PartnerOption[]
+  stores          Store[]
+  prices          GroupPrice[]
+  options         GroupOption[]
+  partnerPrices   PartnerPrice[]
+  partnerOptions  PartnerOption[]
+  saleTypePrices  SaleTypePrice[]
+  saleTypeOptions SaleTypeOption[]
 
   @@map("store_groups")
 }
@@ -288,6 +290,54 @@ model PartnerOption {
   @@index([groupId, productId])
   @@index([productId])
   @@map("partner_options")
+}
+
+/// How the customer buys: each can have its own price in a store group (dine-in $2.50, take-away $2.40, app $2.60).
+/// Sales with another order type (retail, pickup at the counter) and delivery partner orders do not use them.
+enum SaleType {
+  DINE_IN
+  TAKEAWAY
+  APP // online orders from the ordering app
+}
+
+/// A product's price for one sale type in a store group. None = the group's walk-in price.
+/// Price order: delivery partner price -> sale type price -> store group price -> normal price.
+model SaleTypePrice {
+  saleType  SaleType @map("sale_type")
+  groupId   String   @map("group_id") @db.Uuid
+  productId String   @map("product_id") @db.Uuid
+  price     Decimal  @db.Decimal(14, 2)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  group   StoreGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  product Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([saleType, groupId, productId])
+  @@index([groupId, productId])
+  @@index([productId])
+  @@map("sale_type_prices")
+}
+
+/// A product's size / add-on prices for one sale type in a store group. Like delivery partner rows: the rows of an
+/// option group replace the walk-in rows of that option group (all its offered options are written).
+model SaleTypeOption {
+  id         String   @id @default(uuid()) @db.Uuid
+  saleType   SaleType @map("sale_type")
+  groupId    String   @map("group_id") @db.Uuid
+  productId  String   @map("product_id") @db.Uuid
+  optionId   String   @map("option_id") @db.Uuid
+  priceDelta Decimal  @default(0) @map("price_delta") @db.Decimal(14, 2)
+  isDefault  Boolean  @default(false) @map("is_default")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  group   StoreGroup     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  product Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  option  ModifierOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+
+  @@unique([saleType, groupId, productId, optionId])
+  @@index([groupId, productId])
+  @@index([productId])
+  @@map("sale_type_options")
 }
 
 model User {
@@ -412,6 +462,8 @@ model Product {
   groupOptions      GroupOption[]
   partnerPrices     PartnerPrice[]
   partnerOptions    PartnerOption[]
+  saleTypePrices    SaleTypePrice[]
+  saleTypeOptions   SaleTypeOption[]
 
   @@index([categoryId])
   @@index([name])
@@ -1217,11 +1269,12 @@ model ModifierOption {
   sortOrder  Int     @default(0) @map("sort_order")
   isActive   Boolean @default(true) @map("is_active")
 
-  group          ModifierGroup    @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  effects        ModifierEffect[]
-  productOptions ProductOption[]
-  groupOptions   GroupOption[]
-  partnerOptions PartnerOption[]
+  group           ModifierGroup    @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  effects         ModifierEffect[]
+  productOptions  ProductOption[]
+  groupOptions    GroupOption[]
+  partnerOptions  PartnerOption[]
+  saleTypeOptions SaleTypeOption[]
 
   @@index([groupId])
   @@map("modifier_options")
