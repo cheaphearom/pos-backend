@@ -55,7 +55,7 @@ export class PriceHistoryService {
         id: true, sellPrice: true,
         inventory: { where: { isListed: true }, select: { storeId: true, priceOverride: true } },
         modifierGroups: {
-          where: { group: { name: { equals: 'Size', mode: 'insensitive' } } },
+          where: { group: { type: 'SIZE' } },
           select: { group: { select: { options: { where: { isActive: true }, select: { id: true, name: true, priceDelta: true } } } } },
         },
       },

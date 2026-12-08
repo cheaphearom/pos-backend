@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
 import { UnprocessableEntityException, BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { OptionGroupType, Prisma } from '@prisma/client';
 import { createHmac, randomUUID } from 'node:crypto';
 import { brownConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
@@ -486,11 +486,11 @@ export class BrownService {
     if (!items.length) return 0;
 
     // 1. Groups: Size (required), BROWN options (optional, one), add-ons (optional, several)
-    const groupSpec = new Map<string, { minSelect: number; maxSelect: number; sortOrder: number }>();
-    if (items.some((i) => i.sizes.length > 1)) groupSpec.set(SIZE_GROUP, { minSelect: 1, maxSelect: 1, sortOrder: 0 });
+    const groupSpec = new Map<string, { minSelect: number; maxSelect: number; sortOrder: number; type: OptionGroupType }>();
+    if (items.some((i) => i.sizes.length > 1)) groupSpec.set(SIZE_GROUP, { minSelect: 1, maxSelect: 1, sortOrder: 0, type: 'SIZE' });
     for (const i of items) {
-      for (const m of i.modifiers) if (!groupSpec.has(m.group)) groupSpec.set(m.group, { minSelect: 0, maxSelect: 1, sortOrder: 10 + groupSpec.size });
-      for (const a of i.addons) if (!groupSpec.has(a.group)) groupSpec.set(a.group, { minSelect: 0, maxSelect: 20, sortOrder: 50 + groupSpec.size });
+      for (const m of i.modifiers) if (!groupSpec.has(m.group)) groupSpec.set(m.group, { minSelect: 0, maxSelect: 1, sortOrder: 10 + groupSpec.size, type: 'MODIFIER' });
+      for (const a of i.addons) if (!groupSpec.has(a.group)) groupSpec.set(a.group, { minSelect: 0, maxSelect: 20, sortOrder: 50 + groupSpec.size, type: 'ADDON' });
     }
     const haveGroups = await tx.modifierGroup.findMany({ where: { name: { in: [...groupSpec.keys()] } }, select: { id: true, name: true } });
     const groupId = new Map(haveGroups.map((g) => [g.name, g.id]));

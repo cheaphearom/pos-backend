@@ -50,6 +50,9 @@ const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
  * Reports use raw SQL with aggregates so they stay fast on millions of rows.
  * Only completed / refunded sales are counted; refunds are subtracted as "net".
  */
+/** Option groups in the options report: sizes, then modifiers, then add-ons */
+const TYPE_ORDER = ['SIZE', 'MODIFIER', 'ADDON'];
+
 @Injectable()
 export class ReportsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -368,6 +371,7 @@ export class ReportsService {
   /**
    * Sizes and drink options sold (from each sale line's snapshot of its options), after refunds:
    * how many items had each option, and the extra charged for it. `sizes`: the Size group per drink.
+   * Each group has its `type` (SIZE, MODIFIER, ADDON); `addons`: the items and the extra charged for add-ons.
    */
   async options(p: Principal, q: ReportQueryDto) {
     const { where, from, to } = this.scope(p, q);
@@ -384,14 +388,23 @@ export class ReportsService {
       SELECT si.product_id AS "productId", max(si.name) AS name, m->>'option' AS option, sum(si.quantity - si.refunded_qty) AS quantity
         FROM sale_items si JOIN sales s ON s.id = si.sale_id
         CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(si.modifiers::jsonb) = 'array' THEN si.modifiers::jsonb ELSE '[]'::jsonb END) m
-       WHERE ${where} AND s.status <> 'VOIDED' AND lower(m->>'group') = 'size'
+       WHERE ${where} AND s.status <> 'VOIDED' AND (m->>'type' = 'SIZE' OR (m->>'type' IS NULL AND lower(m->>'group') = 'size'))
        GROUP BY 1, 3`;
+    // older sales have no type in their snapshot: the group's type now (by name)
+    const types = new Map((await this.prisma.modifierGroup.findMany({ select: { name: true, type: true } })).map((g) => [g.name, g.type as string]));
+    const typed = await this.prisma.$queryRaw<{ group: string; type: string }[]>`
+      SELECT DISTINCT m->>'group' AS "group", m->>'type' AS type
+        FROM sale_items si JOIN sales s ON s.id = si.sale_id
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(si.modifiers::jsonb) = 'array' THEN si.modifiers::jsonb ELSE '[]'::jsonb END) m
+       WHERE ${where} AND s.status <> 'VOIDED' AND m->>'type' IS NOT NULL`;
+    for (const t of typed) types.set(t.group, t.type);
+    const typeOf = (g: string) => types.get(g) ?? (g.toLowerCase() === 'size' ? 'SIZE' : 'MODIFIER');
     // one row per group, options ordered by how often they were chosen
     type OptionRow = { option: string; quantity: number; extra: number; sharePercent: number };
-    type GroupRow = { group: string; quantity: number; extra: number; options: OptionRow[] };
+    type GroupRow = { group: string; type: string; quantity: number; extra: number; options: OptionRow[] };
     const groups = new Map<string, GroupRow>();
     for (const r of rows) {
-      const g: GroupRow = groups.get(r.group) ?? { group: r.group, quantity: 0, extra: 0, options: [] };
+      const g: GroupRow = groups.get(r.group) ?? { group: r.group, type: typeOf(r.group), quantity: 0, extra: 0, options: [] };
       const qty = Math.round(num(r.quantity) * 1000) / 1000;
       if (qty <= 0) continue;
       g.options.push({ option: r.option, quantity: qty, extra: round2(num(r.extra)), sharePercent: 0 });
@@ -402,7 +415,9 @@ export class ReportsService {
     const data = [...groups.values()].map((g) => ({
       ...g, extra: round2(g.extra),
       options: g.options.map((o) => ({ ...o, sharePercent: g.quantity ? round2((o.quantity / g.quantity) * 100) : 0 })),
-    })).sort((a, b) => (a.group.toLowerCase() === 'size' ? -1 : b.group.toLowerCase() === 'size' ? 1 : b.quantity - a.quantity));
+    })).sort((a, b) => TYPE_ORDER.indexOf(a.type) - TYPE_ORDER.indexOf(b.type) || b.quantity - a.quantity);
+    const addonGroups = data.filter((g) => g.type === 'ADDON');
+    const addons = { quantity: addonGroups.reduce((t, g) => t + g.quantity, 0), extra: round2(addonGroups.reduce((t, g) => t + g.extra, 0)) };
     // sizes per drink: { name, total, sizes: { S: 3, M: 5 } }, best sellers first
     type DrinkRow = { productId: string; name: string; total: number; sizes: Record<string, number> };
     const drinks = new Map<string, DrinkRow>();
@@ -414,7 +429,7 @@ export class ReportsService {
       d.total += qty;
       drinks.set(r.productId, d);
     }
-    return { from, to, data, sizes: [...drinks.values()].sort((a, b) => b.total - a.total) };
+    return { from, to, data, addons, sizes: [...drinks.values()].sort((a, b) => b.total - a.total) };
   }
 
   /** Sales by order type (shop sale, takeaway, dine-in, online pick-up, delivery) and channel (POS / online). */

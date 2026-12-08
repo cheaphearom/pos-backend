@@ -124,11 +124,15 @@ npm run test:store-groups
 npm run test:partners
 ```
 
+```bash
+npm run test:option-types
+```
+
 `npm test` runs the unit tests (prices, promotions, coupons, recipes, riel rounding, KHQR, logging and privacy,
 monitoring, fault injection). `npm run test:smoke` is the end-to-end test of the whole API (about 300 checks); it
 needs the API running on fresh demo data (`npm run db:reset`), and so does `npm run test:stores` (products per
-store). `npm run test:store-groups` (prices by store group) and `npm run test:partners` (delivery partners) need
-the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
+store). `npm run test:store-groups` (prices by store group) `npm run test:partners` (delivery partners) and `npm run test:option-types`
+(size / modifier / add-on) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
 (`npm run test:monitor` there checks the System monitor page).
 
 The anomaly detector's tests are in the ml-detector repository.
@@ -163,6 +167,24 @@ Each store is in at most one group; each group has a unique short `code` and a `
   them and `keepStorePrices` chooses which ones the group takes.
 - The group prices are copied into each member store's `inventory.price_override` and `product_options` rows
   (a database trigger and `GroupPricingService.sync`), so the POS, sales and online ordering read them as before.
+
+## Drink option types
+
+Each drink option group (`modifier_groups`) has a `type`:
+
+| Type | What it is | Price |
+|---|---|---|
+| `SIZE` | The drink's size (Small / Medium / Large). Only one size group. | Per store group and delivery partner, as before. |
+| `MODIFIER` | How the drink is made: sugar, ice, temperature. | Never: a modifier with a price is refused, and the till charges $0. |
+| `ADDON` | Extras the customer pays for: milk, extra shot, syrup. | The option's price, or its store group / partner price. |
+
+- `GET /modifiers` returns the type; `POST/PUT /modifiers` take it. Without a type, an edited group keeps its type,
+  and a new one is guessed: the group named "Size" is `SIZE`, a group with a price is `ADDON`, otherwise `MODIFIER`.
+- A group cannot become a modifier while any of its options has a price (also a store group, store or partner price).
+- Each sale line's option snapshot has the `type`. `GET /reports/options` gives each group's type (sizes, then
+  modifiers, then add-ons) and `addons` (items and extra charged).
+- The migration sorted existing groups: "Size" is `SIZE`, a group with any price is `ADDON`, the rest `MODIFIER`.
+  The BROWN import creates its groups with their type (sizes, options, add-ons).
 
 ## Delivery partners
 

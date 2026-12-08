@@ -196,15 +196,15 @@ async function main() {
 
   // Café (demo): drinks with options, bakery items; PP01 runs in café mode (queue numbers + barista screen)
   if (!(await prisma.modifierGroup.count())) {
-    const group = (name: string, minSelect: number, maxSelect: number, sortOrder: number, options: [string, number, boolean?][]) =>
+    const group = (name: string, minSelect: number, maxSelect: number, sortOrder: number, options: [string, number, boolean?][], type: 'SIZE' | 'MODIFIER' | 'ADDON') =>
       prisma.modifierGroup.create({
-        data: { name, minSelect, maxSelect, sortOrder, options: { create: options.map(([n, priceDelta, isDefault], i) => ({ name: n, priceDelta, isDefault: !!isDefault, sortOrder: i })) } },
+        data: { name, type, minSelect, maxSelect, sortOrder, options: { create: options.map(([n, priceDelta, isDefault], i) => ({ name: n, priceDelta, isDefault: !!isDefault, sortOrder: i })) } },
       });
-    const size = await group('Size', 1, 1, 1, [['Small', 0], ['Medium', 0.5, true], ['Large', 1]]);
-    const sugar = await group('Sugar', 1, 1, 2, [['0%', 0], ['25%', 0], ['50%', 0], ['75%', 0], ['100%', 0, true]]);
-    const ice = await group('Ice', 1, 1, 3, [['Normal ice', 0, true], ['Less ice', 0], ['No ice', 0]]);
-    const milk = await group('Milk', 0, 1, 4, [['Fresh milk', 0, true], ['Oat milk', 0.6], ['Soy milk', 0.4]]);
-    const extra = await group('Extras', 0, 3, 5, [['Extra shot', 0.5], ['Whipped cream', 0.3], ['Caramel syrup', 0.3]]);
+    const size = await group('Size', 1, 1, 1, [['Small', 0], ['Medium', 0.5, true], ['Large', 1]], 'SIZE');
+    const sugar = await group('Sugar', 1, 1, 2, [['0%', 0], ['25%', 0], ['50%', 0], ['75%', 0], ['100%', 0, true]], 'MODIFIER');
+    const ice = await group('Ice', 1, 1, 3, [['Normal ice', 0, true], ['Less ice', 0], ['No ice', 0]], 'MODIFIER');
+    const milk = await group('Milk', 0, 1, 4, [['Fresh milk', 0, true], ['Oat milk', 0.6], ['Soy milk', 0.4]], 'ADDON');
+    const extra = await group('Extras', 0, 3, 5, [['Extra shot', 0.5], ['Whipped cream', 0.3], ['Caramel syrup', 0.3]], 'ADDON');
 
     const coffee = await prisma.category.create({ data: { name: 'Coffee & Tea' } });
     const bakery = await prisma.category.create({ data: { name: 'Bakery' } });

@@ -425,6 +425,8 @@ export class SalesService {
         if (!allowed.some((g) => g.groupId === o.groupId)) throw new BadRequestException(`"${o.name}" is not an option of ${prod.name}`);
         const mine = own.find((r) => r.optionId === o.id);
         if (!mine && own.some((r) => r.groupId === o.groupId)) throw new BadRequestException(`"${o.name}" is not an option of ${prod.name} in this store`);
+        // a modifier (sugar, ice) never changes the price
+        if (o.group.type === 'MODIFIER') return { ...o, priceDelta: D(0) };
         return mine ? { ...o, priceDelta: mine.price } : o;
       });
       for (const g of allowed) {
@@ -435,7 +437,7 @@ export class SalesService {
       const extra = chosen.reduce((t, o) => t.plus(o.priceDelta), D(0));
       const unitPrice = (partnerSets.get(prod.id)?.price ?? prod.inventory[0]?.priceOverride ?? prod.sellPrice).plus(extra);
       if (unitPrice.isNegative()) throw new BadRequestException(`Options make ${prod.name} cost less than zero`);
-      const modifiers = chosen.map((o) => ({ id: o.id, group: o.group.name, option: o.name, price: o.priceDelta.toString() }));
+      const modifiers = chosen.map((o) => ({ id: o.id, group: o.group.name, type: o.group.type, option: o.name, price: o.priceDelta.toString() }));
       return { item: i, prod, unitPrice, modifiers };
     });
 
