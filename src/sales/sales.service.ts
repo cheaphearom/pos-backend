@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
+import { groupPartnerIds, unlistedFor } from '../partners/group-partners';
 import { mergeOptions, PartnerSet, partnerPricesFor } from '../partners/partner-pricing';
 import { productOptionsFor } from '../modifiers/product-options';
 import { saleTypeOf, saleTypePricesFor } from '../prices/sale-type-pricing';
@@ -126,6 +127,9 @@ export class SalesService {
       // an offline sale already happened: keep it even if the partner was turned off since
       if (!partner.isActive && !offlineAt) throw new BadRequestException(`${partner.code} is turned off`);
       if (!partnerOrderNo) throw new BadRequestException(`Enter the ${partner.code} order number`);
+      // the store's group must work with the partner (an offline sale already happened: kept)
+      const allowed = await groupPartnerIds(this.prisma, store.groupId);
+      if (allowed && !allowed.has(partner.id) && !offlineAt) throw new BadRequestException(`This store does not take ${partner.code} orders`);
       if (dto.onlineOrderId) throw new BadRequestException('An online order cannot be a delivery partner order');
       if (!offlineAt) {
         const dup = await this.prisma.sale.findFirst({ where: { partnerId: partner.id, partnerOrderNo: { equals: partnerOrderNo, mode: 'insensitive' }, status: { not: 'VOIDED' } }, select: { receiptNo: true } });
@@ -401,6 +405,11 @@ export class SalesService {
       // A sale made offline has already happened at the till: keep it even if the store stopped selling the product since.
       if (!offlineAt && !prod.inventory[0]?.isListed) throw new BadRequestException(`${prod.name} is not sold in this store`);
       if (dto.partnerId && !offlineAt && prod.inventory[0]?.partnerSoldOut) throw new BadRequestException(`${prod.name} is sold out for delivery partners in this store`);
+    }
+    // products the partner does not sell in this store's group (an offline sale already happened: kept)
+    if (dto.partnerId && !offlineAt) {
+      const off = await unlistedFor(this.prisma, dto.partnerId, store.groupId, productIds);
+      if (off.size) throw new BadRequestException(`Not sold on this delivery partner: ${[...off].map((id) => byId.get(id)!.name).join(', ')}`);
     }
 
     // Drink options: check them against the product's option groups and add their prices.

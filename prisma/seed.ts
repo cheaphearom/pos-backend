@@ -51,10 +51,12 @@ async function main() {
   const tourist = await prisma.storeGroup.upsert({ where: { name: 'Tourist area' }, update: {}, create: { code: 'TOUR', name: 'Tourist area', note: 'Siem Reap: prices about 10% higher' } });
   const city = await prisma.storeGroup.upsert({ where: { name: 'City stores' }, update: {}, create: { code: 'CITY', name: 'City stores', note: 'Phnom Penh: normal prices' } });
   // Delivery partners: their orders are entered at the POS, at the partner's prices (here: about 20% more in the city)
-  const partners = [];
+  const partners: { id: string; code: string }[] = [];
   for (const [i, [code, name]] of [['GRAB', 'Grab'], ['FOODPANDA', 'foodpanda'], ['NHAM24', 'Nham24']].entries()) {
     partners.push(await prisma.deliveryPartner.upsert({ where: { code }, update: {}, create: { code, name, sortOrder: i } }));
   }
+  // every group works with every partner (untick a partner on a group on the Store groups page)
+  await prisma.storeGroupPartner.createMany({ data: [tourist, city].flatMap((g) => partners.map((p) => ({ groupId: g.id, partnerId: p.id }))), skipDuplicates: true });
   for (const st of stores) {
     const groupId = st.code === 'SR01' ? tourist.id : city.id;
     if (!st.groupId) await prisma.store.update({ where: { id: st.id }, data: { groupId } });
