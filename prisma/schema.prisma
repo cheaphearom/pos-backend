@@ -1166,6 +1166,12 @@ model VoucherUse {
 
 // ──────────────────────── Café: drink options & kitchen ────────────────────────
 
+enum OptionGroupType {
+  SIZE
+  MODIFIER
+  ADDON
+}
+
 enum OrderType {
   RETAIL // normal shop sale
   TAKEAWAY
@@ -1185,14 +1191,16 @@ enum KitchenStatus {
 
 /// A set of choices for drinks/food, e.g. "Size" (S/M/L) or "Sugar level".
 model ModifierGroup {
-  id        String   @id @default(uuid()) @db.Uuid
-  name      String   @db.VarChar(60)
-  minSelect Int      @default(0) @map("min_select") // 1 = required
-  maxSelect Int      @default(1) @map("max_select") // 1 = choose one
-  sortOrder Int      @default(0) @map("sort_order")
-  isActive  Boolean  @default(true) @map("is_active")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id        String          @id @default(uuid()) @db.Uuid
+  name      String          @db.VarChar(60)
+  minSelect Int             @default(0) @map("min_select") // 1 = required
+  maxSelect Int             @default(1) @map("max_select") // 1 = choose one
+  /// SIZE: the drink's size (priced per store group / partner); MODIFIER: how it is made, no price; ADDON: extras with a price
+  type      OptionGroupType @default(MODIFIER)
+  sortOrder Int             @default(0) @map("sort_order")
+  isActive  Boolean         @default(true) @map("is_active")
+  createdAt DateTime        @default(now()) @map("created_at")
+  updatedAt DateTime        @updatedAt @map("updated_at")
 
   options  ModifierOption[]
   products ProductModifierGroup[]

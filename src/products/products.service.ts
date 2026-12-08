@@ -38,10 +38,10 @@ export class ProductsService {
     private readonly pricing: GroupPricingService,
   ) {}
 
-  /** The product's size group (a drink option group named "Size"), with the sizes it uses */
+  /** The product's size group (the drink option group of type SIZE), with the sizes it uses */
   async sizeGroup(productId: string) {
     const link = await this.prisma.productModifierGroup.findFirst({
-      where: { productId, group: { name: { equals: 'Size', mode: 'insensitive' } } },
+      where: { productId, group: { type: 'SIZE' } },
       select: { group: { select: { id: true, name: true, options: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], select: { id: true, name: true, priceDelta: true, isDefault: true } } } } },
     });
     if (!link) return null;

@@ -115,7 +115,8 @@ export class OnlineOrdersService {
     return {
       store: { code: store.code, name: store.name, address: store.address, currency: store.currency, khqr: !!store.khqrAccountId },
       categories,
-      groups: groups.map(({ options, id, name, minSelect, maxSelect }) => ({ id, name, minSelect, maxSelect, options })),
+      // a modifier (sugar, ice) never changes the price
+      groups: groups.map(({ options, id, name, type, minSelect, maxSelect }) => ({ id, name, type, minSelect, maxSelect, options: type === 'MODIFIER' ? options.map((o) => ({ ...o, priceDelta: '0' })) : options })),
       products: products.map(({ inventory, sellPrice, modifierGroups, trackStock, productOptions, ...p }) => ({
         ...p,
         optionPrices: productOptions.map((o) => ({ optionId: o.optionId, groupId: o.option.groupId, price: o.priceDelta, isDefault: o.isDefault })),
