@@ -230,6 +230,7 @@ export class ProductsService {
       ...(q.kind && { isIngredient: q.kind === 'ingredient' }),
       ...(q.storeId && q.listing === 'listed' && { inventory: { some: { storeId: q.storeId, isListed: true } } }),
       ...(q.storeId && q.listing === 'unlisted' && { NOT: { inventory: { some: { storeId: q.storeId, isListed: true } } } }),
+      ...(q.notOnPartnerId && { partnerUnlisted: { some: { partnerId: q.notOnPartnerId } } }),
       ...(q.search && {
         OR: [
           { name: { contains: q.search, mode: 'insensitive' } },
@@ -245,6 +246,8 @@ export class ProductsService {
         include: {
           category: { select: { id: true, name: true } },
           modifierGroups: { orderBy: { sortOrder: 'asc' }, select: { groupId: true } },
+          // where a delivery partner does not sell it
+          partnerUnlisted: { select: { partnerId: true, groupId: true } },
           ...(q.storeId && { inventory: { where: { storeId: q.storeId } } }),
         },
         ...pageArgs(q),
@@ -281,6 +284,7 @@ export class ProductsService {
     ]);
     if (!partner) throw new BadRequestException('Delivery partner not found');
     if (!group) throw new BadRequestException('Store group not found');
+    if (!(await this.prisma.storeGroupPartner.count({ where: { groupId: group.id, partnerId: partner.id } }))) throw new BadRequestException(`${group.name} does not work with ${partner.code}`);
     const products = await this.prisma.product.findMany({
       where: { id: { in: dto.productIds } },
       select: {
@@ -368,20 +372,28 @@ export class ProductsService {
         // delivery partner prices in this store's group
         partnerPrices: { where: { groupId: groupId ?? '00000000-0000-0000-0000-000000000000' }, select: { partnerId: true, price: true } },
         partnerOptions: { where: { groupId: groupId ?? '00000000-0000-0000-0000-000000000000' }, select: { partnerId: true, optionId: true, priceDelta: true, isDefault: true, option: { select: { groupId: true } } } },
+        // partners that do not sell the product in this store's group
+        partnerUnlisted: { where: { groupId: groupId ?? '00000000-0000-0000-0000-000000000000' }, select: { partnerId: true } },
         // dine-in / take-away / app prices in this store's group
         saleTypePrices: { where: { groupId: groupId ?? '00000000-0000-0000-0000-000000000000' }, select: { saleType: true, price: true } },
         saleTypeOptions: { where: { groupId: groupId ?? '00000000-0000-0000-0000-000000000000', option: { group: { type: { not: 'MODIFIER' } } } }, select: { saleType: true, optionId: true, priceDelta: true, isDefault: true, option: { select: { groupId: true } } } },
       },
       orderBy: { name: 'asc' },
     });
-    // every partner, on every sync (a short list): the POS offers the active ones
-    const partners = await this.prisma.deliveryPartner.findMany({ orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], select: { id: true, code: true, name: true, isActive: true } });
+    // every partner, on every sync (a short list): the POS offers the active ones its store group works with
+    // (available; a store without a group: every partner)
+    const partners = await this.prisma.deliveryPartner.findMany({
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      select: { id: true, code: true, name: true, isActive: true, groups: { where: { groupId: groupId ?? '00000000-0000-0000-0000-000000000000' }, select: { groupId: true } } },
+    });
     return {
       serverTime,
       full: !sinceDate,
-      partners,
-      products: rows.map(({ inventory, sellPrice, modifierGroups, isIngredient, productOptions, partnerPrices, partnerOptions, saleTypePrices, saleTypeOptions, ...r }) => ({
+      partners: partners.map(({ groups, ...x }) => ({ ...x, available: !groupId || groups.length > 0 })),
+      products: rows.map(({ inventory, sellPrice, modifierGroups, isIngredient, productOptions, partnerPrices, partnerOptions, partnerUnlisted, saleTypePrices, saleTypeOptions, ...r }) => ({
         ...r,
+        // partners that do not sell it in this store's group (hidden on their orders)
+        partnerUnlisted: partnerUnlisted.map((x) => x.partnerId),
         // partner orders: the partner's price (null = the walk-in price) and its own size / option rows
         partnerPrices: [...new Set([...partnerPrices, ...partnerOptions].map((x) => x.partnerId))].map((partnerId) => ({
           partnerId,

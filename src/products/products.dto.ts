@@ -122,6 +122,10 @@ export class ProductQueryDto extends PageQueryDto {
   /** With storeId: listed = products this store sells, unlisted = products it does not sell, all (default) */
   @IsOptional() @IsIn(['listed', 'unlisted', 'all'])
   listing?: 'listed' | 'unlisted' | 'all';
+
+  /** Products this delivery partner does not sell (in any store group) */
+  @IsOptional() @IsUUID()
+  notOnPartnerId?: string;
 }
 
 /** One size's full price in one store group (null = the group does not offer the size) */

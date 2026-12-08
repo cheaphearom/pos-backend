@@ -171,6 +171,9 @@ model StoreGroup {
   partnerOptions  PartnerOption[]
   saleTypePrices  SaleTypePrice[]
   saleTypeOptions SaleTypeOption[]
+  /// The delivery partners this group works with (none: its stores take no partner orders)
+  partners        StoreGroupPartner[]
+  partnerUnlisted PartnerUnlisted[]
 
   @@map("store_groups")
 }
@@ -224,12 +227,45 @@ model DeliveryPartner {
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
-  prices  PartnerPrice[]
-  options PartnerOption[]
-  sales   Sale[]
-  payouts PartnerPayout[]
+  prices   PartnerPrice[]
+  options  PartnerOption[]
+  sales    Sale[]
+  payouts  PartnerPayout[]
+  groups   StoreGroupPartner[]
+  unlisted PartnerUnlisted[]
 
   @@map("delivery_partners")
+}
+
+/// A store group works with this delivery partner: its stores can take the partner's orders.
+model StoreGroupPartner {
+  groupId   String   @map("group_id") @db.Uuid
+  partnerId String   @map("partner_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  group   StoreGroup      @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  partner DeliveryPartner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, partnerId])
+  @@index([partnerId])
+  @@map("store_group_partners")
+}
+
+/// A product the partner does not sell in a store group (no row: sold, the default).
+model PartnerUnlisted {
+  partnerId String   @map("partner_id") @db.Uuid
+  groupId   String   @map("group_id") @db.Uuid
+  productId String   @map("product_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  partner DeliveryPartner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  group   StoreGroup      @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  product Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([partnerId, groupId, productId])
+  @@index([groupId, productId])
+  @@index([productId])
+  @@map("partner_unlisted")
 }
 
 /// Money a delivery partner paid to head office (one balance per partner, all stores)
@@ -462,6 +498,7 @@ model Product {
   groupOptions      GroupOption[]
   partnerPrices     PartnerPrice[]
   partnerOptions    PartnerOption[]
+  partnerUnlisted   PartnerUnlisted[]
   saleTypePrices    SaleTypePrice[]
   saleTypeOptions   SaleTypeOption[]
 

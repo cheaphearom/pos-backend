@@ -132,11 +132,16 @@ npm run test:option-types
 npm run test:sale-type-prices
 ```
 
+```bash
+npm run test:group-partners
+```
+
 `npm test` runs the unit tests (prices, promotions, coupons, recipes, riel rounding, KHQR, logging and privacy,
 monitoring, fault injection). `npm run test:smoke` is the end-to-end test of the whole API (about 300 checks); it
 needs the API running on fresh demo data (`npm run db:reset`), and so does `npm run test:stores` (products per
 store). `npm run test:store-groups` (prices by store group) `npm run test:partners` (delivery partners) `npm run test:option-types`
-(size / modifier / add-on) and `npm run test:sale-type-prices` (dine-in / take-away / app prices) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
+(size / modifier / add-on) `npm run test:sale-type-prices` (dine-in / take-away / app prices) and `npm run test:group-partners` (partners per
+store group, products not sold on a partner) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
 (`npm run test:monitor` there checks the System monitor page).
 
 The anomaly detector's tests are in the ml-detector repository.
@@ -230,8 +235,26 @@ Orders from delivery partners (Grab, foodpanda, Nham24…) are entered at the PO
 - **Refunds** of a partner order go through the partner: the refund method is `DELIVERY_PARTNER` (the default for
   those sales), so no cash leaves the drawer; cash or any other method is refused, and `DELIVERY_PARTNER` is refused
   on walk-in refunds. Voids give back the way the sale was paid, as before.
-- The POS catalogue (`GET /products/catalog`) includes the partner list and each product's partner prices in the
-  store's group, so offline tills price partner orders too.
+- **Which partners each store group works with** (`store_group_partners`): `GET /store-groups` gives each group's
+  `partnerIds`; `POST /store-groups` and `PATCH /store-groups/{id}` take `partnerIds` (a new group without it: every
+  partner; an edit without it: unchanged). `POST /delivery-partners` takes `groupIds` (left out: every group), and
+  `GET /delivery-partners` gives each partner's `groups` and `unlisted` (its "not sold" rows). A store in a group takes
+  orders only from the group's partners: `POST /sales` refuses another partner ("This store does not take GRAB
+  orders"), except sales synced from an offline till. A store without a group takes every partner. Partner prices
+  (one product or bulk) are refused for a group that does not work with the partner. The migration ticked every
+  existing partner on every existing group, so nothing changed until a partner is unticked.
+- **Products a partner does not sell** in a store group (`partner_unlisted`; no row = sold):
+  - `PUT /delivery-partners/products/{productId}` rows take `sold: true | false` (prices are kept either way);
+    `GET` gives `unlisted` (`[{ partnerId, groupId }]`) and `groupPartners` (each group's partner ids).
+  - Bulk: `PUT /delivery-partners/items` with `{ "partnerId", "groupId"?, "productIds", "sold" }` (no `groupId`:
+    every group that works with the partner). Audit action `PARTNER_ITEMS_CHANGED`.
+  - `GET /products?notOnPartnerId=…` lists the products the partner does not sell; every product in `GET /products`
+    has `partnerUnlisted` (`[{ partnerId, groupId }]`).
+  - `POST /sales` refuses them on that partner's orders ("Not sold on this delivery partner: …"), except sales synced
+    from an offline till. Walk-in sales and the other partners are not affected.
+- The POS catalogue (`GET /products/catalog`) includes the partner list (with `available`: the store's group works
+  with it) and each product's partner prices and `partnerUnlisted` (partner ids) in the store's group, so offline
+  tills price and filter partner orders too.
 - Bulk and scheduled price changes accept `scope: "PARTNER"` with `partnerId` and `groupId`.
 - `GET /sales?partnerId=…` lists one partner's orders; `GET /reports/partners` gives orders, net sales, what each
   partner owes (paid by partner, after refunds), its `commission` and the `netDue` (owed − commission), per store.

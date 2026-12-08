@@ -175,6 +175,8 @@ export class GroupPricingService {
     }
     await tx.store.update({ where: { id: storeId }, data: { groupId } });
     await this.sync(tx, [storeId]);
+    // the delivery partners and their "not sold" products follow the group: the POS reloads every product
+    await tx.inventory.updateMany({ where: { storeId }, data: { updatedAt: new Date() } });
   }
 
   async assertGroup(groupId: string) {

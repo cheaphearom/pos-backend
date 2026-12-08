@@ -15,6 +15,7 @@ import { CurrentPrincipal, Permission, Roles } from '../common/decorators';
 import { Principal } from '../common/principal';
 import { PriceHistoryService, metaOf } from '../prices/price-history.module';
 import { PrismaService } from '../prisma/prisma.service';
+import { setGroupPartners } from '../partners/group-partners';
 import { GroupPricingService } from './group-pricing.service';
 
 export class StoreGroupDto {
@@ -28,6 +29,10 @@ export class StoreGroupDto {
 
   @IsOptional() @ValidateIf((_, v) => v !== null) @IsString() @MaxLength(200)
   note?: string | null;
+
+  /** The delivery partners the group works with (empty: none). New group: left out = every partner; edit: left out = unchanged */
+  @IsOptional() @IsArray() @ArrayMaxSize(200) @IsUUID('all', { each: true })
+  partnerIds?: string[];
 }
 
 export class SetStoreGroupDto {
@@ -74,7 +79,7 @@ export class StoreGroupsController {
     const [groups, stores, oldPrices] = await Promise.all([
       this.prisma.storeGroup.findMany({
         orderBy: { name: 'asc' },
-        select: { id: true, code: true, name: true, note: true, createdAt: true, _count: { select: { prices: true } } },
+        select: { id: true, code: true, name: true, note: true, createdAt: true, partners: { select: { partnerId: true } }, _count: { select: { prices: true } } },
       }),
       this.prisma.store.findMany({ orderBy: { code: 'asc' }, select: { id: true, code: true, name: true, isActive: true, groupId: true } }),
       // stores without a group that still have old store prices (kept until the store is put in a group)
@@ -83,7 +88,7 @@ export class StoreGroupsController {
     const old = new Map(oldPrices.map((o) => [o.storeId, o._count]));
     const withOld = (s: (typeof stores)[number]) => ({ ...s, oldStorePrices: old.get(s.id) ?? 0 });
     return {
-      groups: groups.map(({ _count, ...g }) => ({ ...g, priceCount: _count.prices, stores: stores.filter((s) => s.groupId === g.id).map(withOld) })),
+      groups: groups.map(({ _count, partners, ...g }) => ({ ...g, partnerIds: partners.map((x) => x.partnerId), priceCount: _count.prices, stores: stores.filter((s) => s.groupId === g.id).map(withOld) })),
       ungrouped: stores.filter((s) => !s.groupId).map(withOld),
     };
   }
@@ -92,9 +97,10 @@ export class StoreGroupsController {
   @Post()
   async create(@CurrentPrincipal() p: Principal, @Body() dto: StoreGroupDto) {
     try {
-      const g = await this.prisma.storeGroup.create({ data: { code: dto.code, name: dto.name.trim(), note: dto.note?.trim() || null } });
-      this.audit.add(p, { action: 'STORE_GROUP_CREATED', entityType: 'store_group', entityId: g.name, summary: `Store group "${g.name}" created` });
-      return g;
+      const partners = await this.partners(dto.partnerIds);
+      const g = await this.prisma.storeGroup.create({ data: { code: dto.code, name: dto.name.trim(), note: dto.note?.trim() || null, partners: { create: partners.map((x) => ({ partnerId: x.id })) } } });
+      this.audit.add(p, { action: 'STORE_GROUP_CREATED', entityType: 'store_group', entityId: g.name, summary: `Store group "${g.name}" created, delivery partners: ${partners.map((x) => x.code).join(', ') || 'none'}` });
+      return { ...g, partnerIds: partners.map((x) => x.id) };
     } catch (e) {
       if (isUnique(e)) throw new ConflictException(`A store group with the code ${dto.code} or the name "${dto.name}" already exists`);
       throw e;
@@ -106,13 +112,32 @@ export class StoreGroupsController {
   async update(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() dto: StoreGroupDto) {
     const before = await this.pricing.assertGroup(id);
     try {
-      const g = await this.prisma.storeGroup.update({ where: { id }, data: { code: dto.code, name: dto.name.trim(), note: dto.note?.trim() || null } });
-      this.audit.add(p, { action: 'STORE_GROUP_CHANGED', entityType: 'store_group', entityId: g.name, summary: before.name === g.name ? `Store group "${g.name}" (${g.code}) changed` : `Store group "${before.name}" renamed to "${g.name}" (${g.code})` });
-      return g;
+      const partners = dto.partnerIds ? await this.partners(dto.partnerIds) : null;
+      const code = new Map(partners?.map((x) => [x.id, x.code]));
+      const { g, links } = await this.prisma.$transaction(async (tx) => ({
+        g: await tx.storeGroup.update({ where: { id }, data: { code: dto.code, name: dto.name.trim(), note: dto.note?.trim() || null } }),
+        links: partners ? await setGroupPartners(tx, id, partners.map((x) => x.id)) : null,
+      }));
+      let removedCodes: string[] = [];
+      if (links?.removed.length) removedCodes = (await this.prisma.deliveryPartner.findMany({ where: { id: { in: links.removed } }, select: { code: true } })).map((x) => x.code);
+      const what = [
+        before.name === g.name ? `Store group "${g.name}" (${g.code}) changed` : `Store group "${before.name}" renamed to "${g.name}" (${g.code})`,
+        links?.added.length && `delivery partners added: ${links.added.map((x) => code.get(x)).join(', ')}`,
+        removedCodes.length && `delivery partners removed: ${removedCodes.join(', ')}`,
+      ].filter(Boolean).join(' · ');
+      this.audit.add(p, { action: 'STORE_GROUP_CHANGED', entityType: 'store_group', entityId: g.name, summary: what });
+      return { ...g, partnerIds: partners ? partners.map((x) => x.id) : undefined };
     } catch (e) {
       if (isUnique(e)) throw new ConflictException(`A store group with the code ${dto.code} or the name "${dto.name}" already exists`);
       throw e;
     }
+  }
+
+  /** The partners asked for (left out: every partner), checked */
+  private async partners(ids?: string[]) {
+    const rows = await this.prisma.deliveryPartner.findMany({ where: ids ? { id: { in: ids } } : {}, select: { id: true, code: true } });
+    if (ids && rows.length !== new Set(ids).size) throw new BadRequestException('Delivery partner not found');
+    return rows;
   }
 
   /** Deletes a group and its prices; its stores go back to the normal prices. */
