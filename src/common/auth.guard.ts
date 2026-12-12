@@ -64,11 +64,7 @@ export class AuthGuard implements CanActivate {
     // Load fresh from DB so deactivated users and store re-assignments take effect immediately.
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
-      include: {
-        stores: { select: { storeId: true } },
-        // store managers also open every store in their zones (stores added to a zone later included)
-        zones: { select: { zone: { select: { stores: { select: { id: true } } } } } },
-      },
+      include: { stores: { select: { storeId: true } } },
     });
     if (!user || !user.isActive) throw new UnauthorizedException('User is inactive');
     return {
@@ -77,9 +73,18 @@ export class AuthGuard implements CanActivate {
       name: user.fullName,
       role: user.role,
       scopes: [],
-      storeIds: user.role === Role.SUPER_ADMIN || user.role === Role.ADMIN ? 'ALL' : userStoreIds(user),
+      storeIds: user.role === Role.SUPER_ADMIN || user.role === Role.ADMIN ? 'ALL' : await this.userStoreIds(user),
       permissions: user.role === Role.ADMIN ? user.permissions : undefined,
     };
+  }
+
+  /** The stores a manager or cashier works in: their own stores, plus every store in a manager's zones (by name). */
+  private async userStoreIds(user: { role: Role; zones: string[]; stores: { storeId: string }[] }) {
+    const ids = new Set(user.stores.map((s) => s.storeId));
+    if (user.role === Role.STORE_MANAGER && user.zones.length) {
+      for (const s of await this.prisma.store.findMany({ where: { zone: { in: user.zones } }, select: { id: true } })) ids.add(s.id);
+    }
+    return [...ids];
   }
 
   private async fromApiKey(raw: string): Promise<Principal> {
@@ -100,9 +105,3 @@ export class AuthGuard implements CanActivate {
   }
 }
 
-/** The stores a manager or cashier works in: their own stores, plus every store in a manager's zones. */
-export function userStoreIds(user: { role: Role; stores: { storeId: string }[]; zones: { zone: { stores: { id: string }[] } }[] }) {
-  const ids = new Set(user.stores.map((s) => s.storeId));
-  if (user.role === Role.STORE_MANAGER) for (const z of user.zones) for (const s of z.zone.stores) ids.add(s.id);
-  return [...ids];
-}

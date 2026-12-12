@@ -1,40 +1,62 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
 /**
- * Zones (e.g. Zone 21 with 4 stores): stores grouped by area. A store manager assigned to a zone (in Users) can
- * open every store in it, including stores added to the zone later. Not the same as store groups, which set
- * prices. Every admin can read the zones (to give them to managers); super admins and admins allowed "stores"
- * create zones and put stores in them.
+ * Zones (e.g. "Zone 21" with 4 stores): a plain name on each store (stores.zone). A store manager given a zone
+ * name (users.zones) opens every store with that zone, including stores put in it later. A zone exists while a
+ * store has it. Not the same as store groups, which set prices. Every admin can read the zones (to give them to
+ * managers); super admins and admins allowed "stores" put stores in zones, rename and remove zones.
  */
-import { BadRequestException, Body, ConflictException, Controller, Delete, Get, Module, NotFoundException, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Module, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Prisma, Role } from '@prisma/client';
-import { Transform } from 'class-transformer';
-import { ArrayMaxSize, ArrayUnique, IsArray, IsOptional, IsString, IsUUID, Length, Matches, MaxLength, ValidateIf } from 'class-validator';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsOptional, IsString, IsUUID, Length } from 'class-validator';
 import { AuditService } from '../audit/audit.module';
 import { CurrentPrincipal, Permission, Roles } from '../common/decorators';
 import { Principal } from '../common/principal';
 import { PrismaService } from '../prisma/prisma.service';
 
-export class ZoneDto {
-  /** Short code, e.g. Z21 */
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
-  @IsString() @Matches(/^[A-Z0-9][A-Z0-9_-]{0,19}$/, { message: 'Code: 1-20 letters or digits (A-Z, 0-9, - or _), e.g. Z21' })
-  code: string;
+type Tx = Prisma.TransactionClient | PrismaService;
 
-  @IsString() @Length(2, 80)
-  name: string;
-
-  @IsOptional() @ValidateIf((_, v) => v !== null) @IsString() @MaxLength(200)
-  note?: string | null;
-
-  /** The stores in the zone. A store in another zone moves to this one. Left out on an edit: unchanged */
-  @IsOptional() @IsArray() @ArrayMaxSize(1000) @ArrayUnique() @IsUUID('all', { each: true })
-  storeIds?: string[];
+/** A zone name as saved: spaces trimmed and squeezed. Empty = no zone. */
+export function cleanZone(name?: string | null) {
+  const n = (name ?? '').trim().replace(/\s+/g, ' ');
+  return n || null;
 }
 
-const isUnique = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
-const storeSelect = { id: true, code: true, name: true, isActive: true, zoneId: true } as const;
+/** The existing spelling of a zone name, if a store already has it in other capitals ("zone 21" -> "Zone 21"). */
+export async function canonicalZone(db: Tx, name?: string | null) {
+  const n = cleanZone(name);
+  if (!n) return null;
+  const found = await db.store.findFirst({ where: { zone: { equals: n, mode: 'insensitive' } }, select: { zone: true } });
+  return found?.zone ?? n;
+}
+
+/** Zone names given to a manager, in the spelling the stores use. Names no store has are refused (typos). */
+export async function managerZones(db: Tx, names: string[]) {
+  const out: string[] = [];
+  for (const raw of names) {
+    const n = cleanZone(raw);
+    if (!n) continue;
+    const found = await db.store.findFirst({ where: { zone: { equals: n, mode: 'insensitive' } }, select: { zone: true } });
+    if (!found?.zone) throw new BadRequestException(`No store is in the zone "${n}"`);
+    if (!out.includes(found.zone)) out.push(found.zone);
+  }
+  return out;
+}
+
+export class ZoneDto {
+  /** The zone name, e.g. Zone 21 */
+  @IsString() @Length(1, 80)
+  name: string;
+
+  /** The zone's stores. Stores now in this zone but not listed leave it; a store from another zone moves here */
+  @IsArray() @ArrayMaxSize(1000) @ArrayUnique() @IsUUID('all', { each: true })
+  storeIds: string[];
+
+  /** Renaming: the zone's current name. Its stores and managers take the new name */
+  @IsOptional() @IsString() @Length(1, 80)
+  oldName?: string;
+}
 
 @ApiTags('Zones')
 @ApiBearerAuth()
@@ -45,100 +67,78 @@ export class ZonesController {
     private readonly audit: AuditService,
   ) {}
 
-  /** Every zone with its stores and managers, and the stores in no zone */
+  /** Every zone (from the stores) with its stores and managers, and the stores in no zone */
   @Roles(Role.ADMIN)
   @Get()
   async list() {
-    const [zones, stores] = await Promise.all([
-      this.prisma.zone.findMany({
-        orderBy: { code: 'asc' },
-        select: {
-          id: true, code: true, name: true, note: true, createdAt: true,
-          users: { select: { user: { select: { id: true, fullName: true, isActive: true } } }, orderBy: { user: { fullName: 'asc' } } },
-        },
-      }),
-      this.prisma.store.findMany({ orderBy: { code: 'asc' }, select: storeSelect }),
+    const [stores, managers] = await Promise.all([
+      this.prisma.store.findMany({ orderBy: { code: 'asc' }, select: { id: true, code: true, name: true, isActive: true, zone: true } }),
+      this.prisma.user.findMany({ where: { role: Role.STORE_MANAGER, NOT: { zones: { isEmpty: true } } }, orderBy: { fullName: 'asc' }, select: { id: true, fullName: true, isActive: true, zones: true } }),
     ]);
+    const names = [...new Set(stores.map((s) => s.zone).filter((z): z is string => !!z))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     return {
-      zones: zones.map(({ users, ...z }) => ({ ...z, managers: users.map((u) => u.user), stores: stores.filter((s) => s.zoneId === z.id) })),
-      unzoned: stores.filter((s) => !s.zoneId),
+      zones: names.map((name) => ({
+        name,
+        stores: stores.filter((s) => s.zone === name),
+        managers: managers.filter((m) => m.zones.includes(name)).map(({ zones: _z, ...m }) => m),
+      })),
+      unzoned: stores.filter((s) => !s.zone),
     };
   }
 
+  /** Creates or changes a zone: puts the listed stores in it (and takes the others out), and renames it */
   @Roles(Role.SUPER_ADMIN) @Permission('stores')
-  @Post()
-  async create(@CurrentPrincipal() p: Principal, @Body() dto: ZoneDto) {
-    const stores = await this.stores(dto.storeIds ?? []);
-    try {
-      const z = await this.prisma.$transaction(async (tx) => {
-        const zone = await tx.zone.create({ data: { code: dto.code, name: dto.name.trim(), note: dto.note?.trim() || null } });
-        if (stores.length) await tx.store.updateMany({ where: { id: { in: stores.map((s) => s.id) } }, data: { zoneId: zone.id } });
-        return zone;
-      });
-      this.audit.add(p, { action: 'ZONE_CREATED', entityType: 'zone', entityId: z.code, summary: `Zone "${z.name}" (${z.code}) created, stores: ${stores.map((s) => s.code).join(', ') || 'none'}` });
-      return { ...z, storeIds: stores.map((s) => s.id) };
-    } catch (e) {
-      if (isUnique(e)) throw new ConflictException(`A zone with the code ${dto.code} or the name "${dto.name}" already exists`);
-      throw e;
-    }
+  @Put()
+  async save(@CurrentPrincipal() p: Principal, @Body() dto: ZoneDto) {
+    const old = cleanZone(dto.oldName);
+    const stores = dto.storeIds.length ? await this.prisma.store.findMany({ where: { id: { in: dto.storeIds } }, select: { id: true, code: true, zone: true } }) : [];
+    if (stores.length !== dto.storeIds.length) throw new BadRequestException('Store not found');
+    if (!stores.length) throw new BadRequestException('Pick at least one store: a zone exists while a store is in it. To remove a zone, delete it.');
+    const result = await this.prisma.$transaction(async (tx) => {
+      // a new name that another zone already has (in other capitals) joins that zone's spelling
+      const typed = cleanZone(dto.name);
+      if (!typed) throw new BadRequestException('Type the zone name');
+      const clash = await tx.store.findFirst({ where: { zone: { equals: typed, mode: 'insensitive' }, ...(old && { NOT: { zone: old } }) }, select: { zone: true } });
+      const name = clash?.zone ?? typed;
+      const before = await tx.store.findMany({ where: { zone: old ?? name }, select: { id: true, code: true } });
+      const ids = stores.map((s) => s.id);
+      await tx.store.updateMany({ where: { zone: old ?? name, id: { notIn: ids } }, data: { zone: null } });
+      await tx.store.updateMany({ where: { id: { in: ids } }, data: { zone: name } });
+      let renamedFor = 0;
+      if (old && old !== name) {
+        const users = await tx.user.findMany({ where: { zones: { has: old } }, select: { id: true, zones: true } });
+        for (const u of users) await tx.user.update({ where: { id: u.id }, data: { zones: [...new Set(u.zones.map((z) => (z === old ? name : z)))] } });
+        renamedFor = users.length;
+      }
+      return { name, before, renamedFor };
+    });
+    const added = stores.filter((s) => !result.before.some((b) => b.id === s.id)).map((s) => s.code);
+    const removed = result.before.filter((b) => !stores.some((s) => s.id === b.id)).map((b) => b.code);
+    const what = [
+      old && old !== result.name ? `Zone "${old}" renamed to "${result.name}"` : result.before.length ? `Zone "${result.name}" changed` : `Zone "${result.name}" created`,
+      added.length && `stores added: ${added.join(', ')}`,
+      removed.length && `stores removed: ${removed.join(', ')}`,
+      result.renamedFor && `${result.renamedFor} manager(s) moved to the new name`,
+    ].filter(Boolean).join(' · ');
+    this.audit.add(p, { action: 'ZONE_CHANGED', entityType: 'zone', entityId: result.name, summary: what });
+    return { name: result.name, storeIds: stores.map((s) => s.id) };
   }
 
+  /** Removes a zone: its stores are in no zone, and its managers lose it (they keep stores given one by one) */
   @Roles(Role.SUPER_ADMIN) @Permission('stores')
-  @Patch(':id')
-  async update(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ZoneDto) {
-    const before = await this.zone(id);
-    const stores = dto.storeIds ? await this.stores(dto.storeIds) : null;
-    const was = (await this.prisma.store.findMany({ where: { zoneId: id }, select: { id: true, code: true } }));
-    try {
-      const z = await this.prisma.$transaction(async (tx) => {
-        const zone = await tx.zone.update({ where: { id }, data: { code: dto.code, name: dto.name.trim(), note: dto.note?.trim() || null } });
-        if (stores) {
-          const ids = stores.map((s) => s.id);
-          await tx.store.updateMany({ where: { zoneId: id, id: { notIn: ids } }, data: { zoneId: null } });
-          if (ids.length) await tx.store.updateMany({ where: { id: { in: ids } }, data: { zoneId: id } });
-        }
-        return zone;
-      });
-      const added = stores?.filter((s) => !was.some((w) => w.id === s.id)).map((s) => s.code) ?? [];
-      const removed = stores ? was.filter((w) => !stores.some((s) => s.id === w.id)).map((w) => w.code) : [];
-      const what = [
-        before.name === z.name ? `Zone "${z.name}" (${z.code}) changed` : `Zone "${before.name}" renamed to "${z.name}" (${z.code})`,
-        added.length && `stores added: ${added.join(', ')}`,
-        removed.length && `stores removed: ${removed.join(', ')}`,
-      ].filter(Boolean).join(' · ');
-      this.audit.add(p, { action: 'ZONE_CHANGED', entityType: 'zone', entityId: z.code, summary: what });
-      return { ...z, storeIds: stores ? stores.map((s) => s.id) : was.map((w) => w.id) };
-    } catch (e) {
-      if (isUnique(e)) throw new ConflictException(`A zone with the code ${dto.code} or the name "${dto.name}" already exists`);
-      throw e;
-    }
-  }
-
-  /** Deletes a zone: its stores are in no zone, and its managers keep only the stores given to them one by one */
-  @Roles(Role.SUPER_ADMIN) @Permission('stores')
-  @Delete(':id')
-  async remove(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    const z = await this.zone(id);
-    const [stores, managers] = await Promise.all([
-      this.prisma.store.count({ where: { zoneId: id } }),
-      this.prisma.zoneUser.count({ where: { zoneId: id } }),
-    ]);
-    await this.prisma.zone.delete({ where: { id } });
-    this.audit.add(p, { action: 'ZONE_DELETED', entityType: 'zone', entityId: z.code, summary: `Zone "${z.name}" (${z.code}) deleted: ${stores} store(s) now in no zone, ${managers} manager(s) taken off it` });
-    return { deleted: true, stores, managers };
-  }
-
-  private async zone(id: string) {
-    const z = await this.prisma.zone.findUnique({ where: { id }, select: { code: true, name: true } });
-    if (!z) throw new NotFoundException('Zone not found');
-    return z;
-  }
-
-  private async stores(ids: string[]) {
-    if (!ids.length) return [];
-    const rows = await this.prisma.store.findMany({ where: { id: { in: ids } }, select: { id: true, code: true } });
-    if (rows.length !== ids.length) throw new BadRequestException('Store not found');
-    return rows;
+  @Delete()
+  async remove(@CurrentPrincipal() p: Principal, @Query('name') raw: string) {
+    const name = cleanZone(raw);
+    if (!name) throw new BadRequestException('Say which zone');
+    const res = await this.prisma.$transaction(async (tx) => {
+      const stores = await tx.store.updateMany({ where: { zone: name }, data: { zone: null } });
+      const users = await tx.user.findMany({ where: { zones: { has: name } }, select: { id: true, zones: true } });
+      for (const u of users) await tx.user.update({ where: { id: u.id }, data: { zones: u.zones.filter((z) => z !== name) } });
+      return { stores: stores.count, managers: users.length };
+    });
+    if (!res.stores && !res.managers) throw new BadRequestException(`No zone "${name}"`);
+    this.audit.add(p, { action: 'ZONE_DELETED', entityType: 'zone', entityId: name, summary: `Zone "${name}" removed: ${res.stores} store(s) now in no zone, ${res.managers} manager(s) taken off it` });
+    return { deleted: true, ...res };
   }
 }
 

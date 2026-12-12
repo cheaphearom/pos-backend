@@ -7,12 +7,13 @@ import { pageArgs, toPage } from '../common/pagination';
 import { assertStoreAccess, hasPermission, Principal } from '../common/principal';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateUserDto, UpdateUserDto, UserQueryDto } from './users.dto';
+import { managerZones } from '../zones/zones.module';
 
 const userSelect = {
   id: true, email: true, fullName: true, phone: true, role: true, isActive: true, permissions: true,
   lastLoginAt: true, createdAt: true,
   stores: { select: { store: { select: { id: true, code: true, name: true } } } },
-  zones: { select: { zone: { select: { id: true, code: true, name: true } } } },
+  zones: true,
 } satisfies Prisma.UserSelect;
 
 @Injectable()
@@ -50,9 +51,8 @@ export class UsersService {
 
   async create(p: Principal, dto: CreateUserDto) {
     const storeIds = allStores(dto.role) ? [] : (dto.storeIds ?? []);
-    const zoneIds = dto.role === Role.STORE_MANAGER ? (dto.zoneIds ?? []) : [];
     this.assertCanManage(p, dto.role, storeIds);
-    await this.assertZones(zoneIds);
+    const zones = dto.role === Role.STORE_MANAGER ? await managerZones(this.prisma, dto.zones ?? []) : [];
     if (dto.permissions?.length && (p.role !== Role.SUPER_ADMIN || dto.role !== Role.ADMIN)) throw new ForbiddenException('Only a super admin gives permissions, and only to admins');
     const user = await this.prisma.user.create({
       data: {
@@ -63,7 +63,7 @@ export class UsersService {
         role: dto.role,
         permissions: dto.role === Role.ADMIN ? dto.permissions ?? [] : [],
         stores: { create: storeIds.map((storeId) => ({ storeId })) },
-        zones: { create: zoneIds.map((zoneId) => ({ zoneId })) },
+        zones,
       },
       select: userSelect,
     });
@@ -79,21 +79,14 @@ export class UsersService {
       throw new ForbiddenException('You cannot deactivate yourself or change your own role');
     }
     if (dto.permissions !== undefined && p.role !== Role.SUPER_ADMIN) throw new ForbiddenException('Only a super admin changes permissions');
-    if (dto.zoneIds?.length && role !== Role.STORE_MANAGER) throw new BadRequestException('Only store managers are given zones');
-    if (dto.zoneIds) await this.assertZones(dto.zoneIds);
+    if (dto.zones?.length && role !== Role.STORE_MANAGER) throw new BadRequestException('Only store managers are given zones');
+    const zones = dto.zones ? await managerZones(this.prisma, dto.zones) : undefined;
 
     const user = await this.prisma.$transaction(async (tx) => {
       if (dto.storeIds) {
         await tx.storeUser.deleteMany({ where: { userId: id } });
         if (!allStores(role)) {
           await tx.storeUser.createMany({ data: dto.storeIds.map((storeId) => ({ storeId, userId: id })) });
-        }
-      }
-      // zones belong to store managers only: cleared when the role changes to something else
-      if (dto.zoneIds || role !== Role.STORE_MANAGER) {
-        await tx.zoneUser.deleteMany({ where: { userId: id } });
-        if (role === Role.STORE_MANAGER && dto.zoneIds?.length) {
-          await tx.zoneUser.createMany({ data: dto.zoneIds.map((zoneId) => ({ zoneId, userId: id })) });
         }
       }
       return tx.user.update({
@@ -105,6 +98,8 @@ export class UsersService {
           role: dto.role,
           // permissions belong to admins only: cleared when the role changes to something else
           ...(role === Role.ADMIN ? (dto.permissions !== undefined && { permissions: dto.permissions }) : { permissions: [] }),
+          // zones belong to store managers only: cleared when the role changes to something else
+          ...(role === Role.STORE_MANAGER ? (zones !== undefined && { zones }) : { zones: [] }),
           isActive: dto.isActive,
           ...(dto.password && { passwordHash: await bcrypt.hash(dto.password, 10) }),
         },
@@ -115,12 +110,6 @@ export class UsersService {
       await this.prisma.refreshToken.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } });
     }
     return flatten(user);
-  }
-
-  private async assertZones(ids: string[]) {
-    if (!ids.length) return;
-    const found = await this.prisma.zone.count({ where: { id: { in: ids } } });
-    if (found !== new Set(ids).size) throw new BadRequestException('Zone not found');
   }
 
   /**
@@ -146,6 +135,6 @@ export class UsersService {
 /** Super admins and admins work in every store (no store list). */
 const allStores = (role: Role) => role === Role.SUPER_ADMIN || role === Role.ADMIN;
 
-function flatten<T extends { stores: { store: unknown }[]; zones: { zone: unknown }[] }>(u: T) {
-  return { ...u, stores: u.stores.map((s) => s.store), zones: u.zones.map((z) => z.zone) };
+function flatten<T extends { stores: { store: unknown }[] }>(u: T) {
+  return { ...u, stores: u.stores.map((s) => s.store) };
 }

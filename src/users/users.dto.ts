@@ -2,7 +2,7 @@
 // Proprietary and confidential: see the LICENSE file.
 import { PartialType } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
-import { ArrayUnique, IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 import { ADMIN_PERMISSION_KEYS } from '../common/permissions';
 import { PageQueryDto } from '../common/pagination';
 
@@ -30,9 +30,9 @@ export class CreateUserDto {
   @IsOptional() @IsArray() @ArrayUnique() @IsUUID('all', { each: true })
   storeIds?: string[];
 
-  /** STORE_MANAGER only: zones whose stores the manager can open (every store in the zone, now and later) */
-  @IsOptional() @IsArray() @ArrayUnique() @IsUUID('all', { each: true })
-  zoneIds?: string[];
+  /** STORE_MANAGER only: zone names (e.g. Zone 21) whose stores the manager opens (every store in the zone, now and later) */
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) @MaxLength(80, { each: true })
+  zones?: string[];
 }
 
 export class UpdateUserDto extends PartialType(CreateUserDto) {

@@ -183,18 +183,23 @@ Each store is in at most one group; each group has a unique short `code` and a `
 
 ## Zones (stores grouped by area)
 
-A **zone** groups stores by area, e.g. `Z21 · Zone 21` with 4 stores. It has nothing to do with prices (that is
-the store group). Each store is in at most one zone (`stores.zone_id`).
+A **zone** is a plain name on each store (`stores.zone`), e.g. `Zone 21` with 4 stores. There is no zones table:
+a zone exists while at least one store has it. It has nothing to do with prices (that is the store group).
+Each store is in one zone or none.
 
-- A **store manager** can be given zones (`zone_users`, the **Zones** field in Users). The manager then opens every
-  store in those zones, including stores added to a zone later, on top of the stores given one by one. Their
-  manager PIN also approves discounts, refunds and voids in those stores. Cashiers are given stores only.
+- Names are saved trimmed, and a name that already exists in other capitals reuses that spelling
+  (`zone 21` -> `Zone 21`), so one zone is not split by a typo in capitals.
+- A **store manager** can be given zone names (`users.zones`, the **Zones** field in Users). The manager then opens
+  every store with one of those zones, including stores put in the zone later, on top of the stores given one by
+  one. Their manager PIN also approves discounts, refunds and voids in those stores. Only names that a store
+  already has can be given (typos are refused). Cashiers are given stores only.
 - `GET /zones` (every admin): each zone with its stores and managers, and the stores in no zone.
-  `POST /zones` and `PATCH /zones/{id}` take `code`, `name`, `note` and `storeIds` (a store from another zone moves
-  here; left out on an edit: unchanged). `DELETE /zones/{id}` leaves the stores in no zone. Writes: super admin,
-  or admins with the "stores" permission.
-- `PATCH /users/{id}` and `POST /users` take `zoneIds` (store managers only). `GET /stores` gives each store's
-  `zone`, and `GET /auth/me` and the users list give a manager's `zones`.
+  `PUT /zones` with `name` and `storeIds` makes or changes a zone (listed stores move into it, the zone's other
+  stores leave it); add `oldName` to rename it, and its stores and managers take the new name.
+  `DELETE /zones?name=...` takes the zone off its stores and managers. Writes: super admin, or admins with the
+  "stores" permission.
+- `PATCH /users/{id}` and `POST /users` take `zones` (store managers only). `GET /stores` gives each store's `zone`,
+  and `GET /auth/me` and the users list give a manager's `zones`.
 
 ## Prices by sale type (dine-in, take-away, app)
 
