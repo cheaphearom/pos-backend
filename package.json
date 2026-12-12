@@ -18,6 +18,7 @@
     "test:sale-type-prices": "node test/sale-type-prices.mjs",
     "test:group-partners": "node test/group-partners.mjs",
     "test:zones": "node test/zones.mjs",
+    "test:generate-users": "node test/generate-users.mjs",
     "load": "node scripts/load.mjs",
     "chaos": "node scripts/chaos.mjs",
     "postinstall": "prisma generate",

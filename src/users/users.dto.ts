@@ -2,7 +2,7 @@
 // Proprietary and confidential: see the LICENSE file.
 import { PartialType } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
-import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
 import { ADMIN_PERMISSION_KEYS } from '../common/permissions';
 import { PageQueryDto } from '../common/pagination';
 
@@ -33,6 +33,25 @@ export class CreateUserDto {
   /** STORE_MANAGER only: zone names (e.g. Zone 21) whose stores the manager opens (every store in the zone, now and later) */
   @IsOptional() @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) @MaxLength(80, { each: true })
   zones?: string[];
+}
+
+/** One click: new accounts for every chosen store (1 store manager + 2 cashiers each) */
+export class GenerateUsersDto {
+  /** Stores to make accounts for; empty or missing = every active store */
+  @IsOptional() @IsArray() @ArrayUnique() @ArrayMaxSize(500) @IsUUID('all', { each: true })
+  storeIds?: string[];
+
+  /** Password given to every new store manager */
+  @IsString() @MinLength(8) @MaxLength(72)
+  managerPassword: string;
+
+  /** Password given to every new cashier */
+  @IsString() @MinLength(8) @MaxLength(72)
+  cashierPassword: string;
+
+  /** Email domain for the new accounts, e.g. brown.com.kh; default: the domain of your own email */
+  @IsOptional() @IsString() @MaxLength(100) @Matches(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i, { message: 'emailDomain must look like example.com' })
+  emailDomain?: string;
 }
 
 export class UpdateUserDto extends PartialType(CreateUserDto) {

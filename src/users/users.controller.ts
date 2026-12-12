@@ -6,7 +6,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { CurrentPrincipal, Roles } from '../common/decorators';
 import { Principal } from '../common/principal';
-import { CreateUserDto, UpdateUserDto, UserQueryDto } from './users.dto';
+import { CreateUserDto, GenerateUsersDto, UpdateUserDto, UserQueryDto } from './users.dto';
 import { UsersService } from './users.service';
 
 @ApiTags('Users')
@@ -22,6 +22,15 @@ export class UsersController {
   @Get()
   list(@CurrentPrincipal() p: Principal, @Query() q: UserQueryDto) {
     return this.users.list(p, q);
+  }
+
+  /** One click: a new store manager and two new cashiers in every chosen store (admins only) */
+  @Post('generate')
+  @Roles(Role.ADMIN)
+  async generate(@CurrentPrincipal() p: Principal, @Body() dto: GenerateUsersDto) {
+    const r = await this.users.generate(p, dto);
+    this.audit.add(p, { action: 'USERS_GENERATED', entityType: 'user', summary: `${r.users.length} users generated for ${r.stores} store(s) @${r.domain}`, details: { stores: r.stores, emails: r.users.map((u) => u.email) } });
+    return r;
   }
 
   @Get(':id')

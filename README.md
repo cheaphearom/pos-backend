@@ -201,6 +201,21 @@ Each store is in one zone or none.
 - `PATCH /users/{id}` and `POST /users` take `zones` (store managers only). `GET /stores` gives each store's `zone`,
   and `GET /auth/me` and the users list give a manager's `zones`.
 
+## Generate users (one click)
+
+`POST /users/generate` makes new accounts for many stores at once: each chosen store gets **1 store manager and
+2 cashiers**, linked to that store.
+
+- Body: `managerPassword` and `cashierPassword` (8+ characters each, and different), optional `storeIds`
+  (empty = every active store) and optional `emailDomain` (default: the domain of the caller's own email).
+- Emails are `<store code>.manager<n>@<domain>` and `<store code>.cashier<n>@<domain>`, numbered after the ones that
+  already exist, so every call adds new accounts and never changes old ones. Names are `B001 Manager 1`,
+  `B001 Cashier 1`, ...
+- Who: super admin, or an admin with the "users" permission (it creates store managers). Logged as `USERS_GENERATED`.
+- The answer lists the new accounts (store, role, name, email) with no passwords. The Users page turns it, with the
+  typed passwords, into an Excel file for handing out the logins; the passwords are not stored anywhere else.
+- Test: `npm run test:generate-users` (API on :3000 with seed data).
+
 ## Prices by sale type (dine-in, take-away, app)
 
 In a store group, a product can have its own price for each **sale type**: `DINE_IN`, `TAKEAWAY` and `APP` (orders

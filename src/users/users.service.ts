@@ -6,7 +6,7 @@ import * as bcrypt from 'bcryptjs';
 import { pageArgs, toPage } from '../common/pagination';
 import { assertStoreAccess, hasPermission, Principal } from '../common/principal';
 import { PrismaService } from '../prisma/prisma.service';
-import { CreateUserDto, UpdateUserDto, UserQueryDto } from './users.dto';
+import { CreateUserDto, GenerateUsersDto, UpdateUserDto, UserQueryDto } from './users.dto';
 import { managerZones } from '../zones/zones.module';
 
 const userSelect = {
@@ -68,6 +68,50 @@ export class UsersService {
       select: userSelect,
     });
     return flatten(user);
+  }
+
+  /**
+   * One click: for each chosen store, a new store manager and two new cashiers, with the passwords the admin typed.
+   * Emails are <store code>.manager<n>@<domain> and <store code>.cashier<n>@<domain>, numbered after the ones that
+   * already exist, so every click adds new accounts and never changes old ones.
+   */
+  async generate(p: Principal, dto: GenerateUsersDto) {
+    if (dto.managerPassword === dto.cashierPassword) throw new BadRequestException('Use different passwords for managers and cashiers');
+    const stores = await this.prisma.store.findMany({
+      where: { isActive: true, ...(dto.storeIds?.length && { id: { in: dto.storeIds } }) },
+      select: { id: true, code: true, name: true }, orderBy: { code: 'asc' },
+    });
+    if (!stores.length) throw new BadRequestException('No active store to make users for');
+    stores.forEach((s) => this.assertCanManage(p, Role.STORE_MANAGER, [s.id]));
+    const me = await this.prisma.user.findUniqueOrThrow({ where: { id: p.id }, select: { email: true } });
+    const domain = (dto.emailDomain || me.email.split('@')[1]).toLowerCase();
+    const [managerHash, cashierHash] = await Promise.all([bcrypt.hash(dto.managerPassword, 10), bcrypt.hash(dto.cashierPassword, 10)]);
+
+    const plan: { storeId: string; storeCode: string; storeName: string; role: Role; email: string; fullName: string }[] = [];
+    for (const s of stores) {
+      const code = s.code.toLowerCase().replace(/[^a-z0-9]+/g, '');
+      const taken = new Set((await this.prisma.user.findMany({ where: { email: { startsWith: `${code}.`, endsWith: `@${domain}` } }, select: { email: true } })).map((u) => u.email));
+      const next = (kind: string) => { let n = 1; while (taken.has(`${code}.${kind}${n}@${domain}`)) n++; const e = `${code}.${kind}${n}@${domain}`; taken.add(e); return { e, n }; };
+      const m = next('manager');
+      plan.push({ storeId: s.id, storeCode: s.code, storeName: s.name, role: Role.STORE_MANAGER, email: m.e, fullName: `${s.code} Manager ${m.n}` });
+      for (let i = 0; i < 2; i++) {
+        const c = next('cashier');
+        plan.push({ storeId: s.id, storeCode: s.code, storeName: s.name, role: Role.CASHIER, email: c.e, fullName: `${s.code} Cashier ${c.n}` });
+      }
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const u of plan) {
+        await tx.user.create({
+          data: {
+            email: u.email, fullName: u.fullName, role: u.role,
+            passwordHash: u.role === Role.STORE_MANAGER ? managerHash : cashierHash,
+            stores: { create: [{ storeId: u.storeId }] },
+          },
+        });
+      }
+    }, { timeout: 60_000 });
+    return { domain, stores: stores.length, users: plan.map(({ storeId, ...u }) => u) };
   }
 
   async update(p: Principal, id: string, dto: UpdateUserDto) {
