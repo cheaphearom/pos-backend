@@ -63,10 +63,10 @@ export class AuthService {
       select: {
         id: true, email: true, fullName: true, phone: true, role: true, lastLoginAt: true, permissions: true,
         stores: { select: { store: { select: { id: true, code: true, name: true } } } },
-        zones: { select: { zone: { select: { id: true, code: true, name: true } } } },
+        zones: true,
       },
     });
-    return { ...user, stores: user.stores.map((s) => s.store), zones: user.zones.map((z) => z.zone), timezone: REPORT_TIMEZONE };
+    return { ...user, stores: user.stores.map((s) => s.store), timezone: REPORT_TIMEZONE };
   }
 
   async changePassword(userId: string, current: string, next: string) {

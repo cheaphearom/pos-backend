@@ -149,10 +149,11 @@ export class ApprovalsService {
     // 5 wrong PINs in 15 minutes from this user: wait (stops guessing a 4-digit PIN).
     const recentFails = await this.prisma.auditLog.count({ where: { action: 'APPROVAL_DENIED', userId: p.id, createdAt: { gte: new Date(Date.now() - LOCK_MINUTES * 60_000) } } });
     if (recentFails >= MAX_PIN_FAILS) throw new ForbiddenException(`Too many wrong PINs. Try again in ${LOCK_MINUTES} minutes.`);
+    const storeZone = (await this.prisma.store.findUnique({ where: { id: dto.storeId }, select: { zone: true } }))?.zone;
     const managers = await this.prisma.user.findMany({
       where: {
         isActive: true, approvalPinHash: { not: null },
-        OR: [{ role: { in: [Role.SUPER_ADMIN, Role.ADMIN] } }, { role: Role.STORE_MANAGER, stores: { some: { storeId: dto.storeId } } }, { role: Role.STORE_MANAGER, zones: { some: { zone: { stores: { some: { id: dto.storeId } } } } } }],
+        OR: [{ role: { in: [Role.SUPER_ADMIN, Role.ADMIN] } }, { role: Role.STORE_MANAGER, stores: { some: { storeId: dto.storeId } } }, ...(storeZone ? [{ role: Role.STORE_MANAGER, zones: { has: storeZone } }] : [])],
       },
       select: { id: true, fullName: true, approvalPinHash: true },
     });

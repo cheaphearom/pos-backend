@@ -18,7 +18,6 @@ export class StoresService {
       },
       orderBy: { code: 'asc' },
       omit: { receiptSeq: true },
-      include: { zone: { select: { id: true, code: true, name: true } } },
     });
   }
 
