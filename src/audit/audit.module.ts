@@ -152,7 +152,7 @@ export class ApprovalsService {
     const managers = await this.prisma.user.findMany({
       where: {
         isActive: true, approvalPinHash: { not: null },
-        OR: [{ role: { in: [Role.SUPER_ADMIN, Role.ADMIN] } }, { role: Role.STORE_MANAGER, stores: { some: { storeId: dto.storeId } } }],
+        OR: [{ role: { in: [Role.SUPER_ADMIN, Role.ADMIN] } }, { role: Role.STORE_MANAGER, stores: { some: { storeId: dto.storeId } } }, { role: Role.STORE_MANAGER, zones: { some: { zone: { stores: { some: { id: dto.storeId } } } } } }],
       },
       select: { id: true, fullName: true, approvalPinHash: true },
     });

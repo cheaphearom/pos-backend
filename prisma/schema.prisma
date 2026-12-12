@@ -125,6 +125,9 @@ model Store {
   /// The store group whose prices this store uses (one group per store). No group = the normal prices.
   groupId              String?     @map("group_id") @db.Uuid
   group                StoreGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  /// The zone this store belongs to (e.g. Zone 21). Managers assigned to the zone can open the store.
+  zoneId               String?     @map("zone_id") @db.Uuid
+  zone                 Zone?       @relation(fields: [zoneId], references: [id], onDelete: SetNull)
   createdAt            DateTime    @default(now()) @map("created_at")
   updatedAt            DateTime    @updatedAt @map("updated_at")
 
@@ -146,6 +149,7 @@ model Store {
   wasteEntries      WasteEntry[]
 
   @@index([groupId])
+  @@index([zoneId])
   @@map("stores")
 }
 
@@ -155,6 +159,36 @@ model Store {
 /// The group prices are copied to each member store's inventory.price_override and product_options rows, which the
 /// POS, sales and online ordering read. A database trigger keeps price_override equal to the group price
 /// (see the store_groups migration); GroupPricingService.sync rewrites product_options.
+/// A zone groups stores by area (e.g. Zone 21 with 4 stores). A store manager assigned to a zone can open
+/// every store in it. Not the same as a store group, which sets prices.
+model Zone {
+  id        String   @id @default(uuid()) @db.Uuid
+  /// Short code, e.g. Z21
+  code      String   @unique @db.VarChar(20)
+  name      String   @unique @db.VarChar(80)
+  note      String?  @db.VarChar(200)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  stores Store[]
+  users  ZoneUser[]
+
+  @@map("zones")
+}
+
+model ZoneUser {
+  zoneId    String   @map("zone_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  zone Zone @relation(fields: [zoneId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([zoneId, userId])
+  @@index([userId])
+  @@map("zone_users")
+}
+
 model StoreGroup {
   id        String   @id @default(uuid()) @db.Uuid
   /// Short code, e.g. CITY, TOUR
@@ -393,6 +427,8 @@ model User {
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
   stores         StoreUser[]
+  /// STORE_MANAGER only: zones whose stores this manager can open (every store in the zone, now and later)
+  zones          ZoneUser[]
   refreshTokens  RefreshToken[]
   sales          Sale[]
   shifts         Shift[]

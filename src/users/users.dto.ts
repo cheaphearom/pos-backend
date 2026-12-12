@@ -29,6 +29,10 @@ export class CreateUserDto {
   /** Stores this user can work in (ignored for SUPER_ADMIN and ADMIN: all stores) */
   @IsOptional() @IsArray() @ArrayUnique() @IsUUID('all', { each: true })
   storeIds?: string[];
+
+  /** STORE_MANAGER only: zones whose stores the manager can open (every store in the zone, now and later) */
+  @IsOptional() @IsArray() @ArrayUnique() @IsUUID('all', { each: true })
+  zoneIds?: string[];
 }
 
 export class UpdateUserDto extends PartialType(CreateUserDto) {
