@@ -121,6 +121,10 @@ npm run test:store-groups
 ```
 
 ```bash
+npm run test:zones
+```
+
+```bash
 npm run test:partners
 ```
 
@@ -140,8 +144,8 @@ npm run test:group-partners
 monitoring, fault injection). `npm run test:smoke` is the end-to-end test of the whole API (about 300 checks); it
 needs the API running on fresh demo data (`npm run db:reset`), and so does `npm run test:stores` (products per
 store). `npm run test:store-groups` (prices by store group) `npm run test:partners` (delivery partners) `npm run test:option-types`
-(size / modifier / add-on) `npm run test:sale-type-prices` (dine-in / take-away / app prices) and `npm run test:group-partners` (partners per
-store group, products not sold on a partner) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
+(size / modifier / add-on) `npm run test:sale-type-prices` (dine-in / take-away / app prices) `npm run test:group-partners` (partners per
+store group, products not sold on a partner) and `npm run test:zones` (zones and zone managers) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
 (`npm run test:monitor` there checks the System monitor page).
 
 The anomaly detector's tests are in the ml-detector repository.
@@ -176,6 +180,21 @@ Each store is in at most one group; each group has a unique short `code` and a `
   them and `keepStorePrices` chooses which ones the group takes.
 - The group prices are copied into each member store's `inventory.price_override` and `product_options` rows
   (a database trigger and `GroupPricingService.sync`), so the POS, sales and online ordering read them as before.
+
+## Zones (stores grouped by area)
+
+A **zone** groups stores by area, e.g. `Z21 · Zone 21` with 4 stores. It has nothing to do with prices (that is
+the store group). Each store is in at most one zone (`stores.zone_id`).
+
+- A **store manager** can be given zones (`zone_users`, the **Zones** field in Users). The manager then opens every
+  store in those zones, including stores added to a zone later, on top of the stores given one by one. Their
+  manager PIN also approves discounts, refunds and voids in those stores. Cashiers are given stores only.
+- `GET /zones` (every admin): each zone with its stores and managers, and the stores in no zone.
+  `POST /zones` and `PATCH /zones/{id}` take `code`, `name`, `note` and `storeIds` (a store from another zone moves
+  here; left out on an edit: unchanged). `DELETE /zones/{id}` leaves the stores in no zone. Writes: super admin,
+  or admins with the "stores" permission.
+- `PATCH /users/{id}` and `POST /users` take `zoneIds` (store managers only). `GET /stores` gives each store's
+  `zone`, and `GET /auth/me` and the users list give a manager's `zones`.
 
 ## Prices by sale type (dine-in, take-away, app)
 

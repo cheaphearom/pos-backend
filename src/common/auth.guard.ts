@@ -64,7 +64,11 @@ export class AuthGuard implements CanActivate {
     // Load fresh from DB so deactivated users and store re-assignments take effect immediately.
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
-      include: { stores: { select: { storeId: true } } },
+      include: {
+        stores: { select: { storeId: true } },
+        // store managers also open every store in their zones (stores added to a zone later included)
+        zones: { select: { zone: { select: { stores: { select: { id: true } } } } } },
+      },
     });
     if (!user || !user.isActive) throw new UnauthorizedException('User is inactive');
     return {
@@ -73,7 +77,7 @@ export class AuthGuard implements CanActivate {
       name: user.fullName,
       role: user.role,
       scopes: [],
-      storeIds: user.role === Role.SUPER_ADMIN || user.role === Role.ADMIN ? 'ALL' : user.stores.map((s) => s.storeId),
+      storeIds: user.role === Role.SUPER_ADMIN || user.role === Role.ADMIN ? 'ALL' : userStoreIds(user),
       permissions: user.role === Role.ADMIN ? user.permissions : undefined,
     };
   }
@@ -94,4 +98,11 @@ export class AuthGuard implements CanActivate {
       storeIds: key.storeId ? [key.storeId] : 'ALL',
     };
   }
+}
+
+/** The stores a manager or cashier works in: their own stores, plus every store in a manager's zones. */
+export function userStoreIds(user: { role: Role; stores: { storeId: string }[]; zones: { zone: { stores: { id: string }[] } }[] }) {
+  const ids = new Set(user.stores.map((s) => s.storeId));
+  if (user.role === Role.STORE_MANAGER) for (const z of user.zones) for (const s of z.zone.stores) ids.add(s.id);
+  return [...ids];
 }
