@@ -125,6 +125,7 @@ npm run test:zones
 npm run test:printers
 npm run test:print-app
 npm run test:brown-orders
+npm run test:member-types
 ```
 
 ```bash
@@ -148,7 +149,7 @@ monitoring, fault injection). `npm run test:smoke` is the end-to-end test of the
 needs the API running on fresh demo data (`npm run db:reset`), and so does `npm run test:stores` (products per
 store). `npm run test:store-groups` (prices by store group) `npm run test:partners` (delivery partners) `npm run test:option-types`
 (size / modifier / add-on) `npm run test:sale-type-prices` (dine-in / take-away / app prices) `npm run test:group-partners` (partners per
-store group, products not sold on a partner) and `npm run test:zones` (zones and zone managers) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
+store group, products not sold on a partner) `npm run test:zones` (zones and zone managers) and `npm run test:member-types` (member types and deals limited to them) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
 (`npm run test:monitor` there checks the System monitor page).
 
 The anomaly detector's tests are in the ml-detector repository.
@@ -286,6 +287,29 @@ Each drink option group (`modifier_groups`) has a `type`:
   modifiers, then add-ons) and `addons` (items and extra charged).
 - The migration sorted existing groups: "Size" is `SIZE`, a group with any price is `ADDON`, the rest `MODIFIER`.
   The BROWN import creates its groups with their type (sizes, options, add-ons).
+
+## Member types (STAFF, GSTAFF, ISI, GISI…)
+
+A member (customer) can have one **member type**. Promotions, coupon campaigns and gift voucher batches can be limited
+to chosen types (`customerTypeIds`, empty = everyone); such a deal applies only when a member of that type is on the sale.
+
+- **The list** (`customer_types`): STAFF, GSTAFF, ISI and GISI to start with (named after their codes; rename them in
+  the admin). Super admins, and admins with the marketing permission, add, rename or switch off types
+  (`/customer-types`). A switched-off type gives no deals. A type that members or deals use cannot be deleted.
+- **Giving members a type** (store managers and above; cashiers cannot, so nobody gives themselves staff prices):
+  - one by one: `typeId` on `PATCH /customers/{id}` (Customers page);
+  - a list: `POST /customer-types/import` with `{ rows: [{ member: phone or card number, type: "STAFF" }] }`
+    (the Customers page reads it from Excel or CSV); an empty type removes it;
+  - from the BROWN App: `customer.type` on an order is saved on the member with that phone.
+- **At the sale:**
+  - Promotions: `promosForMember` in `src/promotions/engine.ts`, the same on the till (offline too) and the server.
+  - Coupons: refused with "This coupon is only for STAFF members" (no member: "add the member first").
+  - Gift vouchers: the member must be on the sale, and of an allowed type, to pay with a voucher from such a batch.
+- **BROWN App:** `customer.type` on `/brown/quote` and `/brown/orders` prices with that type (an unknown code is ignored
+  with a warning). Without it, the member found by `customer.phone` is priced as their own type. Answers include
+  `member` and `memberType`.
+
+Test: `npm run test:member-types`.
 
 ## Delivery partners
 
@@ -463,7 +487,8 @@ because one key carries every outlet's checkouts and orders. Tills keep `RATE_LI
 **Checkout: `POST /api/v1/brown/quote`**
 
 BROWN calls this while the customer is at checkout, to show the subtotal, promotions and total before payment.
-Nothing is saved. The body is the order's `outletId` (or `storeCode`), `serviceType` and `items`, as below.
+Nothing is saved. The body is the order's `outletId` (or `storeCode`), `serviceType` and `items`, as below, and
+optionally `customer` (`phone` and/or `type`, for member-type promotions).
 
 ```json
 {
@@ -502,6 +527,7 @@ apply to quotes and orders from BROWN; promotions made before this setting are t
 ```
 
 - `serviceType`: `pickup`, `delivery` or `dine_in`. `storeCode` (e.g. `PP01`) can be sent instead of `outletId`.
+- `customer.type`: optional member type code (e.g. `STAFF`) for member-type promotions; see Member types.
 - `options`: option and add-on names as on the BROWN menu; `"Group: Option"` picks one group. An option the POS does
   not know is kept as a note on the line and listed in `warnings`.
 - `total`: what the customer paid. The sale records the POS App price; when they differ the order is still taken,

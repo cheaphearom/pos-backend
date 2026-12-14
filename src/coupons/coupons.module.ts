@@ -11,6 +11,7 @@ import { PageQueryDto, pageArgs, toPage } from '../common/pagination';
 import { PrismaService } from '../prisma/prisma.service';
 import { randomCode } from '../wallet/card-number';
 import { CouponLine, couponForLines } from './calc';
+import { assertMemberType, memberTypeId } from '../customer-types/customer-types.module';
 
 export class CreateCampaignDto {
   @IsString() @MaxLength(100)
@@ -55,6 +56,10 @@ export class CreateCampaignDto {
   /** Only loyalty members can use it */
   @IsOptional() @IsBoolean()
   membersOnly?: boolean;
+
+  /** Only members of these types (Customers → Member types). Empty = anyone */
+  @IsOptional() @IsArray() @ArrayUnique() @IsUUID('all', { each: true })
+  customerTypeIds?: string[];
 
   /** One code everybody types, e.g. SAVE10 */
   @IsOptional() @Matches(/^[A-Z0-9-]{3,40}$/i, { message: 'Code: 3-40 letters, digits or dashes' })
@@ -190,7 +195,7 @@ export class CouponsService {
   async forPos(r: CouponCheck) {
     const c = r.campaign;
     return {
-      code: r.code.code, name: c.name, type: c.type, value: c.value, minSpend: c.minSpend, maxDiscount: c.maxDiscount, membersOnly: c.membersOnly,
+      code: r.code.code, name: c.name, type: c.type, value: c.value, minSpend: c.minSpend, maxDiscount: c.maxDiscount, membersOnly: c.membersOnly, customerTypeIds: c.customerTypeIds,
       productIds: c.productIds, categoryIds: await this.withSubcategories(c.categoryIds),
     };
   }
@@ -200,7 +205,7 @@ export class CouponsService {
    * `lines` = the sale's lines, each after line discounts and promotions, before tax; a coupon for some products
    * or categories counts only those lines.
    */
-  async check(code: string, ctx: { storeId: string; customerId?: string | null; lines?: CouponLine[]; at?: Date }): Promise<CouponCheck & { discount: number }> {
+  async check(code: string, ctx: { storeId: string; customerId?: string | null; memberTypeId?: string | null; lines?: CouponLine[]; at?: Date }): Promise<CouponCheck & { discount: number }> {
     const row = await this.prisma.couponCode.findUnique({ where: { code: code.trim().toUpperCase() }, include: { campaign: true } });
     if (!row) throw new NotFoundException('Coupon code not found');
     const { campaign, ...c } = row;
@@ -212,6 +217,10 @@ export class CouponsService {
     if (c.maxUses != null && c.usedCount >= c.maxUses) throw new BadRequestException('This coupon code has already been used');
     if (campaign.usageLimit != null && campaign.usedCount >= campaign.usageLimit) throw new BadRequestException('This coupon campaign is fully used');
     if (campaign.membersOnly && !ctx.customerId) throw new BadRequestException('This coupon is for members only: add the customer first');
+    if (campaign.customerTypeIds.length) {
+      const typeId = ctx.memberTypeId !== undefined ? ctx.memberTypeId : await memberTypeId(this.prisma, ctx.customerId);
+      await assertMemberType(this.prisma, campaign.customerTypeIds, typeId, 'coupon');
+    }
     if (campaign.perCustomerLimit != null) {
       if (!ctx.customerId) throw new BadRequestException('Add the customer: this coupon is limited per customer');
       const used = await this.prisma.couponRedemption.count({ where: { campaignId: campaign.id, customerId: ctx.customerId } });

@@ -28,7 +28,7 @@ export class LookupController {
       if (card) return { kind: 'wallet', card };
     }
     // Member QR in the member app = the member number
-    const member = await this.prisma.customer.findFirst({ where: { code, isActive: true }, select: { id: true, name: true, code: true, phone: true, points: true } });
+    const member = await this.prisma.customer.findFirst({ where: { code, isActive: true }, select: { id: true, name: true, code: true, phone: true, points: true, typeId: true, type: { select: { id: true, code: true, name: true, isActive: true } } } });
     if (member) return { kind: 'member', customer: member };
     const voucher = await this.vouchers.lookup(code).catch(() => null);
     if (voucher) return { kind: 'voucher', voucher };
