@@ -7,12 +7,18 @@
  * it reaches the barista / kitchen screen, deducts stock and counts in reports with channel BROWN.
  * Sending the same orderNo again is safe: the first sale is returned.
  * Status goes back to BROWN with GET /brown/orders/:orderNo and the order.status webhook.
+ *
+ * POST /brown/quote prices a BROWN cart for the app's checkout (subtotal, promotions, tax, total) without saving
+ * anything; the order is later charged exactly the same way. Only promotions marked "Sold on: BROWN App" apply.
+ * POST /brown/orders/:orderNo/status lets BROWN cancel an order the barista has not started, or mark it picked up.
  */
-import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, Injectable, Logger, NotFoundException, Param, Post, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpCode, Injectable, Logger, NotFoundException, Param, Post, UnprocessableEntityException } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { KitchenStatus, OrderType, Role, SaleStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
+import { config } from '../config';
 import { CurrentPrincipal, Roles, Scopes } from '../common/decorators';
 import { assertStoreAccess, Principal } from '../common/principal';
 import { normalizePhone } from '../customers/phone';
@@ -92,6 +98,32 @@ export class BrownOrderDto {
   note?: string;
 }
 
+/** A BROWN cart to price at checkout: the order without its number and payment */
+export class BrownQuoteDto {
+  /** BROWN outlet id (idoutlet); or storeCode */
+  @ValidateIf((o) => !o.storeCode) @IsString() @MaxLength(50)
+  outletId?: string;
+
+  @IsOptional() @IsString() @MaxLength(20)
+  storeCode?: string;
+
+  @IsIn(['pickup', 'delivery', 'dine_in'])
+  serviceType: 'pickup' | 'delivery' | 'dine_in';
+
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(50) @ValidateNested({ each: true }) @Type(() => BrownOrderItemDto)
+  items: BrownOrderItemDto[];
+}
+
+/** A status change sent by BROWN */
+export class BrownStatusDto {
+  /** cancelled: the customer or BROWN cancels (only before the barista starts it); picked_up: collected by the customer or rider */
+  @IsIn(['cancelled', 'picked_up'])
+  status: 'cancelled' | 'picked_up';
+
+  @IsOptional() @IsString() @MaxLength(200)
+  reason?: string;
+}
+
 const ORDER_TYPE: Record<BrownOrderDto['serviceType'], OrderType> = { pickup: 'PICKUP', delivery: 'DELIVERY', dine_in: 'DINE_IN' };
 
 /** The order's state as BROWN shows it to the customer */
@@ -131,15 +163,8 @@ export class BrownOrdersService {
     };
   }
 
-  async create(p: Principal, dto: BrownOrderDto) {
-    const orderNo = dto.orderNo.trim();
-    const clientRef = `brown-${orderNo}`;
-    const old = await this.prisma.sale.findUnique({ where: { clientRef }, select: SALE_VIEW });
-    if (old) {
-      assertStoreAccess(p, (await this.prisma.sale.findUniqueOrThrow({ where: { id: old.id }, select: { storeId: true } })).storeId);
-      return { ...this.view(orderNo, old), repeated: true, warnings: [] as string[] };
-    }
-
+  /** The store (by outlet id or code) and the cart lines (by BROWN item id, size and option names) */
+  private async prepare(p: Principal, dto: BrownQuoteDto) {
     const store = dto.storeCode
       ? await this.prisma.store.findUnique({ where: { code: dto.storeCode.trim().toUpperCase() } })
       : await this.prisma.store.findFirst({ where: { externalId: dto.outletId!.trim() } });
@@ -196,6 +221,46 @@ export class BrownOrdersService {
       return { productId: prod.id, quantity: it.quantity, modifiers: picked, ...(note && { note }) };
     });
 
+    return { store, items, warnings };
+  }
+
+  /** Prices a BROWN cart for the app's checkout. Nothing is saved. */
+  async quote(p: Principal, dto: BrownQuoteDto) {
+    const { store, items, warnings } = await this.prepare(p, dto);
+    let q;
+    try {
+      q = await this.sales.quote({ storeId: store.id, items }, { online: true, brown: true });
+    } catch (e) {
+      throw new UnprocessableEntityException(`Cannot price the order: ${(e as Error).message}`);
+    }
+    const promoIds = [...new Set(q.lines.map((l) => l.promotion?.id).filter((x): x is string => !!x))];
+    const promoNames = new Map(promoIds.length ? (await this.prisma.promotion.findMany({ where: { id: { in: promoIds } }, select: { id: true, name: true } })).map((x) => [x.id, x.name]) : []);
+    const money = (v: unknown) => Number(Number(v).toFixed(2));
+    return {
+      store: { code: store.code, name: store.name, outletId: store.externalId },
+      currency: 'USD',
+      lines: q.lines.map((l, i) => ({
+        sku: dto.items[i].sku.trim(), name: l.name, quantity: l.quantity, unitPrice: money(l.unitPrice),
+        options: l.modifiers.map((m) => m.option),
+        promotion: l.promotion ? { name: promoNames.get(l.promotion.id) ?? 'Promotion', discount: money(l.promotion.discount) } : null,
+        total: money(l.total),
+      })),
+      subtotal: money(q.subtotal), discountTotal: money(q.discountTotal), taxTotal: money(q.taxTotal), total: money(q.total),
+      warnings,
+    };
+  }
+
+  async create(p: Principal, dto: BrownOrderDto) {
+    const orderNo = dto.orderNo.trim();
+    const clientRef = `brown-${orderNo}`;
+    const old = await this.prisma.sale.findUnique({ where: { clientRef }, select: SALE_VIEW });
+    if (old) {
+      assertStoreAccess(p, (await this.prisma.sale.findUniqueOrThrow({ where: { id: old.id }, select: { storeId: true } })).storeId);
+      return { ...this.view(orderNo, old), repeated: true, warnings: [] as string[] };
+    }
+
+    const { store, items, warnings } = await this.prepare(p, dto);
+
     // A member with the same phone earns points
     const phone = normalizePhone(dto.customer?.phone);
     const member = phone ? await this.prisma.customer.findUnique({ where: { phone }, select: { id: true, isActive: true } }) : null;
@@ -203,7 +268,7 @@ export class BrownOrdersService {
     // The POS App price is what the sale records; BROWN's total is compared with it
     let quote;
     try {
-      quote = await this.sales.quote({ storeId: store.id, items }, { online: true });
+      quote = await this.sales.quote({ storeId: store.id, items }, { online: true, brown: true });
     } catch (e) {
       throw new UnprocessableEntityException(`Cannot price the order: ${(e as Error).message}`);
     }
@@ -228,7 +293,7 @@ export class BrownOrdersService {
         items,
         payments: posTotal > 0 ? [{ method: 'E_WALLET', amount: posTotal, reference }] : [],
         note,
-      } as any, { appOrder: true });
+      } as any, { appOrder: true, brown: true });
     } catch (e) {
       if (e instanceof ForbiddenException) throw e;
       const msg = (e as Error).message;
@@ -248,6 +313,37 @@ export class BrownOrdersService {
     assertStoreAccess(p, s.storeId);
     return this.view(orderNo, s);
   }
+
+  /** BROWN cancels an order the barista has not started, or marks it picked up. Sending the same status again is safe. */
+  async setStatus(p: Principal, orderNo: string, dto: BrownStatusDto) {
+    if (!ORDER_NO.test(orderNo)) throw new BadRequestException('Bad order number');
+    const s = await this.prisma.sale.findUnique({ where: { clientRef: `brown-${orderNo}` }, select: { ...SALE_VIEW, storeId: true } });
+    if (!s) throw new NotFoundException(`No BROWN order ${orderNo}`);
+    assertStoreAccess(p, s.storeId);
+    const now = brownStatus(s);
+
+    if (dto.status === 'cancelled') {
+      if (now === 'cancelled') return { ...this.view(orderNo, s), changed: false };
+      if (now === 'refunded') throw new ConflictException(`Order ${orderNo} was already refunded by the store`);
+      if (s.kitchenStatus !== 'NEW' && s.kitchenStatus !== 'NONE') throw new ConflictException(`Order ${orderNo} is already ${now}: only the store can cancel it now`);
+      try {
+        await this.sales.void(p, s.id, { reason: `Cancelled in the BROWN App${dto.reason?.trim() ? `: ${dto.reason.trim()}` : ''}`.slice(0, 200), restock: true });
+      } catch (e) {
+        throw new ConflictException(`Order ${orderNo} cannot be cancelled: ${(e as Error).message}. Ask the store to refund it.`);
+      }
+      if (s.kitchenStatus === 'NEW') await this.prisma.sale.update({ where: { id: s.id }, data: { kitchenStatus: 'CANCELLED' } });
+      logEvent('info', 'brown_order_cancelled', 'BROWN order cancelled from the app', { storeId: s.storeId, storeName: s.store.name });
+    } else {
+      if (now === 'collected') return { ...this.view(orderNo, s), changed: false };
+      if (now === 'cancelled' || now === 'refunded') throw new ConflictException(`Order ${orderNo} is ${now}`);
+      if (s.kitchenStatus !== 'NONE') {
+        if (s.kitchenStatus !== 'READY') throw new ConflictException(`Order ${orderNo} is ${now}, not ready yet: it can be picked up once the store marks it ready`);
+        await this.prisma.sale.update({ where: { id: s.id }, data: { kitchenStatus: 'COMPLETED', completedAt: new Date() } });
+      }
+    }
+    const row = await this.prisma.sale.findUniqueOrThrow({ where: { id: s.id }, select: SALE_VIEW });
+    return { ...this.view(orderNo, row), changed: true };
+  }
 }
 
 /** The order.status webhook body for a BROWN sale (null for other sales) */
@@ -262,7 +358,8 @@ export async function brownStatusEvent(prisma: PrismaService, saleId: string) {
 }
 
 @ApiTags('BROWN App orders')
-@Controller('brown/orders')
+@Throttle({ default: { ttl: 60_000, limit: config.brownRateLimitPerMinute } })
+@Controller('brown')
 export class BrownOrdersController {
   constructor(
     private readonly orders: BrownOrdersService,
@@ -273,7 +370,7 @@ export class BrownOrdersController {
   /** A paid BROWN App order: becomes a sale in its store (same orderNo again = the same sale) */
   @Roles(Role.ADMIN) @Scopes('brown:orders')
   @HttpCode(200)
-  @Post()
+  @Post('orders')
   async create(@CurrentPrincipal() p: Principal, @Body() dto: BrownOrderDto) {
     const r = await this.orders.create(p, dto);
     if (!r.repeated) {
@@ -285,8 +382,29 @@ export class BrownOrdersController {
 
   /** The order's state for the BROWN App: received, preparing, ready, collected, cancelled or refunded */
   @Roles(Role.ADMIN) @Scopes('brown:orders')
-  @Get(':orderNo')
+  @Get('orders/:orderNo')
   get(@CurrentPrincipal() p: Principal, @Param('orderNo') orderNo: string) {
     return this.orders.get(p, orderNo);
+  }
+
+  /** Prices a BROWN cart for the app's checkout: subtotal, promotions, tax and total. Saves nothing. */
+  @Roles(Role.ADMIN) @Scopes('brown:orders')
+  @HttpCode(200)
+  @Post('quote')
+  quote(@CurrentPrincipal() p: Principal, @Body() dto: BrownQuoteDto) {
+    return this.orders.quote(p, dto);
+  }
+
+  /** BROWN cancels an order (only before the barista starts it) or marks it picked up */
+  @Roles(Role.ADMIN) @Scopes('brown:orders')
+  @HttpCode(200)
+  @Post('orders/:orderNo/status')
+  async setStatus(@CurrentPrincipal() p: Principal, @Param('orderNo') orderNo: string, @Body() dto: BrownStatusDto) {
+    const r = await this.orders.setStatus(p, orderNo, dto);
+    if (r.changed) {
+      const ev = await brownStatusEvent(this.prisma, r.saleId);
+      if (ev) await this.webhooks.emit('order.status', ev);
+    }
+    return r;
   }
 }

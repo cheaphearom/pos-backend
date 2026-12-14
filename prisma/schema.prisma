@@ -1019,6 +1019,9 @@ model Promotion {
   endMinute   Int?          @map("end_minute")
   priority    Int           @default(0)
   isActive    Boolean       @default(true) @map("is_active")
+  /// Sold on: POS tills (and the store's own online orders) and/or BROWN App checkouts and orders
+  onTill      Boolean       @default(true) @map("on_till")
+  onBrown     Boolean       @default(false) @map("on_brown")
   createdAt   DateTime      @default(now()) @map("created_at")
   updatedAt   DateTime      @updatedAt @map("updated_at")
 

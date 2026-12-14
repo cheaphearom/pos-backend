@@ -17,7 +17,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { tillCode } from '../tills/tills.module';
 import { WebhooksService } from '../webhooks/webhooks.service';
 import { priceSale, PricingError } from './pricing';
-import { applyPromotions } from '../promotions/engine';
+import { applyPromotions, promosFor } from '../promotions/engine';
 import { PromotionsService } from '../promotions/promotions.module';
 import { KhqrService } from '../payments/payments.module';
 import { WalletService } from '../wallet/wallet.service';
@@ -76,7 +76,7 @@ export class SalesService {
    * @param opts.walletVerified the wallet owner already proved who they are (member app login),
    *        so the card PIN is not asked again.
    */
-  async create(p: Principal, dto: CreateSaleDto, opts: { walletVerified?: boolean; appOrder?: boolean } = {}) {
+  async create(p: Principal, dto: CreateSaleDto, opts: { walletVerified?: boolean; appOrder?: boolean; brown?: boolean } = {}) {
     const start = Date.now();
     const methods = [...new Set((dto.payments ?? []).map((x) => x.method))].join(',');
     try {
@@ -98,7 +98,7 @@ export class SalesService {
     }
   }
 
-  private async createSale(p: Principal, dto: CreateSaleDto, opts: { walletVerified?: boolean; appOrder?: boolean } = {}) {
+  private async createSale(p: Principal, dto: CreateSaleDto, opts: { walletVerified?: boolean; appOrder?: boolean; brown?: boolean } = {}) {
     assertStoreAccess(p, dto.storeId);
 
     if (dto.clientRef) {
@@ -140,7 +140,7 @@ export class SalesService {
 
     // the sale type sets the price: dine-in, take-away or app (online order); a partner order uses the partner's prices
     const saleType = saleTypeOf({ partner: !!partner, online: !!dto.onlineOrderId || !!opts.appOrder, orderType: dto.orderType ?? (store.hasKitchen ? 'TAKEAWAY' : 'RETAIL') });
-    const { lines, usage, coupon, priced } = await this.buildPricing({ ...dto, partnerId: partner?.id }, store, offlineAt, { saleType });
+    const { lines, usage, coupon, priced } = await this.buildPricing({ ...dto, partnerId: partner?.id }, store, offlineAt, { saleType, brown: opts.brown });
 
     // Cashier controls: a manual discount above the store's limit needs a manager PIN (promotions,
     // coupons and points do not count: they follow their own rules).
@@ -363,7 +363,7 @@ export class SalesService {
 
           return tx.sale.update({ where: { id: created.id }, data: { pointsEarned }, include: receiptInclude });
         },
-        { timeout: 15_000 },
+        { maxWait: 10_000, timeout: 15_000 }, // wait up to 10 s for a free database connection at busy times (Prisma default 2 s)
       );
     } catch (e) {
       // Two requests with the same clientRef at the same moment: return the one that won.
@@ -388,7 +388,7 @@ export class SalesService {
     dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId' | 'discount' | 'discountPercent' | 'partnerId'>,
     store: { taxRate: Prisma.Decimal; groupId?: string | null },
     offlineAt?: Date,
-    opts: { online?: boolean; saleType?: SaleType | null } = {},
+    opts: { online?: boolean; saleType?: SaleType | null; brown?: boolean } = {},
   ) {
     // Load products with this store's price.
     const productIds = [...new Set(dto.items.map((i) => i.productId))];
@@ -463,7 +463,7 @@ export class SalesService {
     // Delivery partner orders get none: the partner sets the price (same rule on the POS).
     const promoResults = applyPromotions(
       baseLines.map((l) => ({ productId: l.prod.id, categoryId: l.prod.categoryId, price: l.unitPrice.toString(), quantity: l.item.quantity })),
-      dto.partnerId ? [] : await this.promotions.forStore(dto.storeId),
+      dto.partnerId ? [] : promosFor(await this.promotions.forStore(dto.storeId), opts.brown ? 'BROWN' : 'TILL'),
       dto.storeId,
       offlineAt ?? new Date(),
       REPORT_TIMEZONE,
@@ -504,7 +504,7 @@ export class SalesService {
   }
 
   /** Price a basket without saving anything (online ordering shows this before payment). */
-  async quote(dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId'>, opts: { online?: boolean; saleType?: SaleType | null } = {}) {
+  async quote(dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId'>, opts: { online?: boolean; saleType?: SaleType | null; brown?: boolean } = {}) {
     const store = await this.prisma.store.findUniqueOrThrow({ where: { id: dto.storeId } });
     const { lines, priced, coupon } = await this.buildPricing(dto, store, undefined, { ...opts, saleType: opts.online ? 'APP' : opts.saleType });
     return {
@@ -736,7 +736,7 @@ export class SalesService {
 
         return tx.refund.findUniqueOrThrow({ where: { id: refund.id }, include: { items: true } });
       },
-      { timeout: 15_000 },
+      { maxWait: 10_000, timeout: 15_000 }, // wait up to 10 s for a free database connection at busy times (Prisma default 2 s)
     );
 
     await this.webhooks.emit('sale.refunded', result);

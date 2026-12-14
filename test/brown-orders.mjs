@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
-// API test: orders from the BROWN App (POST /brown/orders with an API key, scope brown:orders).
+// API test: the BROWN App calls (API key, scope brown:orders): checkout quote, orders, status in and out,
+// and promotions marked "Sold on: BROWN App".
 // Needs the API on :3000 with seed data (PP01 in café mode, drink CF-001 Americano with Size / Sugar / Extras).
 // Gives PP01 a test BROWN outlet id and puts the old one back; the API key and webhook it makes are removed.
 const API = process.env.API_URL ?? 'http://localhost:3000/api/v1';
@@ -101,6 +102,60 @@ const bad2 = await call('POST', '/brown/orders', { key, body: order(`E2E-${run}-
 ok(bad2.s === 422 && /outlet id/.test(bad2.j.message), 'unknown outlet: 422');
 const byCode = await call('POST', '/brown/orders', { key, body: order(`E2E-${run}-5`, { outletId: undefined, storeCode: 'pp01' }) });
 ok(byCode.s === 200 && byCode.j.store.code === 'PP01', 'storeCode works instead of outletId');
+
+// checkout quote: prices like the order, nothing saved
+const qBody = { outletId: outlet, serviceType: 'pickup', items: [{ sku: 'CF-001', quantity: 2, size: 'Large', options: ['50%', 'Extra shot'] }] };
+const q0 = await call('POST', '/brown/quote', { key, body: qBody });
+ok(q0.s === 200 && q0.j.store.code === 'PP01' && q0.j.lines?.length === 1, `quote: 200 for PP01 (total ${q0.j.total})`);
+ok(Math.abs(q0.j.total - b.j.total) < 0.005, 'quote total equals what the same order was charged');
+ok(q0.j.subtotal >= q0.j.total - q0.j.taxTotal - 0.005 && q0.j.currency === 'USD', 'quote has subtotal, discount, tax, total and currency');
+const salesBefore = (await call('GET', `/sales?storeId=${pp01.id}&limit=1`, { token: admin })).j;
+await call('POST', '/brown/quote', { key, body: qBody });
+const salesAfter = (await call('GET', `/sales?storeId=${pp01.id}&limit=1`, { token: admin })).j;
+ok(JSON.stringify((salesBefore.data ?? salesBefore)[0]?.id) === JSON.stringify((salesAfter.data ?? salesAfter)[0]?.id), 'a quote does not create a sale');
+ok((await call('POST', '/brown/quote', { key, body: { ...qBody, items: [{ sku: 'NO-SUCH', quantity: 1 }] } })).s === 422, 'quote with an unknown item: 422');
+ok((await call('POST', '/brown/quote', { key: other.j.key, body: qBody })).s === 403, 'quote needs brown:orders');
+
+// promotions: Sold on POS tills only / BROWN App
+const cf = (await call('GET', '/products?search=CF-001', { token: admin })).j;
+const cf001 = (cf.data ?? cf).find((x) => x.sku === 'CF-001');
+const tillPromo = (await call('POST', '/promotions', { token: admin, body: { name: `E2E till only ${run}`, type: 'PERCENT_OFF', value: 80, productIds: [cf001.id], storeIds: [pp01.id] } })).j;
+ok(tillPromo.onTill === true && tillPromo.onBrown === false, 'a new promotion is sold on POS tills only by default');
+const q1 = await call('POST', '/brown/quote', { key, body: qBody });
+ok(Math.abs(q1.j.total - q0.j.total) < 0.005, 'a tills-only promotion does not change the BROWN quote');
+const brownPromo = (await call('POST', '/promotions', { token: admin, body: { name: `E2E BROWN 50 ${run}`, type: 'PERCENT_OFF', value: 50, productIds: [cf001.id], storeIds: [pp01.id], onTill: false, onBrown: true } })).j;
+ok(brownPromo.onTill === false && brownPromo.onBrown === true, 'a promotion can be BROWN App only');
+const q2 = await call('POST', '/brown/quote', { key, body: qBody });
+ok(q2.j.total < q1.j.total - 0.005 && q2.j.discountTotal > 0, `a BROWN App promotion lowers the quote (${q1.j.total} → ${q2.j.total})`);
+ok(q2.j.lines[0].promotion?.name === brownPromo.name, 'the quote line names the promotion');
+const act = (await call('GET', `/promotions/active?storeId=${pp01.id}`, { token: cashier })).j.promotions ?? [];
+ok(act.some((x) => x.id === tillPromo.id) && !act.some((x) => x.id === brownPromo.id), 'the tills get the tills-only promotion, not the BROWN-only one');
+const pOrder = await call('POST', '/brown/orders', { key, body: order(`E2E-${run}-P`, { total: q2.j.total, items: qBody.items }) });
+ok(pOrder.s === 200 && pOrder.j.priceMatches === true && Math.abs(pOrder.j.total - q2.j.total) < 0.005, 'an order at the quoted total is charged the same, promotion included');
+ok((await call('POST', '/promotions', { token: admin, body: { name: 'E2E nowhere', type: 'PERCENT_OFF', value: 5, allProducts: true, onTill: false, onBrown: false } })).s === 400, 'a promotion sold nowhere is refused');
+await call('DELETE', `/promotions/${tillPromo.id}`, { token: admin });
+await call('DELETE', `/promotions/${brownPromo.id}`, { token: admin });
+
+// status updates from BROWN
+const no6 = `E2E-${run}-6`;
+const c6 = await call('POST', '/brown/orders', { key, body: order(no6) });
+const cx = await call('POST', `/brown/orders/${no6}/status`, { key, body: { status: 'cancelled', reason: 'customer changed mind' } });
+ok(cx.s === 200 && cx.j.status === 'cancelled' && cx.j.changed === true, 'cancelled before the barista starts: 200, cancelled');
+const s6 = (await call('GET', `/sales/${c6.j.saleId}`, { token: admin })).j;
+ok(s6.status === 'VOIDED' && s6.kitchenStatus === 'CANCELLED', `the sale is voided and leaves the barista screen (${s6.status}, ${s6.kitchenStatus})`);
+ok((await call('POST', `/brown/orders/${no6}/status`, { key, body: { status: 'cancelled' } })).j.changed === false, 'cancelling twice changes nothing');
+ok((await call('POST', `/brown/orders/${no6}/status`, { key, body: { status: 'picked_up' } })).s === 409, 'a cancelled order cannot be picked up: 409');
+await call('POST', `/kitchen/orders/${b.j.saleId}/status`, { token: admin, body: { status: 'PREPARING' } });
+ok((await call('POST', `/brown/orders/${no2}/status`, { key, body: { status: 'cancelled' } })).s === 409, 'cancelling after the barista started: 409');
+ok((await call('POST', `/brown/orders/${no2}/status`, { key, body: { status: 'picked_up' } })).s === 409, 'picked up before it is ready: 409');
+await call('POST', `/kitchen/orders/${b.j.saleId}/status`, { token: admin, body: { status: 'READY' } });
+const pu = await call('POST', `/brown/orders/${no2}/status`, { key, body: { status: 'picked_up' } });
+ok(pu.s === 200 && pu.j.status === 'collected' && pu.j.changed === true, 'picked up when ready: collected');
+ok((await call('POST', `/brown/orders/${no2}/status`, { key, body: { status: 'refunded' } })).s === 400, 'an unknown status is refused: 400');
+ok((await call('POST', '/brown/orders/NOPE-404/status', { key, body: { status: 'cancelled' } })).s === 404, 'status for an unknown order: 404');
+const d2 = (await call('GET', `/webhooks/${hook.j.id}/deliveries`, { token: admin })).j;
+const ev2 = (d2.data ?? d2).filter((x) => x.event === 'order.status').map((x) => x.payload?.data);
+ok(ev2.some((x) => x?.orderNo === no6 && x.status === 'cancelled') && ev2.some((x) => x?.orderNo === no2 && x.status === 'collected'), 'cancelled and collected are sent to BROWN as order.status webhooks');
 
 // clean up
 await call('DELETE', `/webhooks/${hook.j.id}`, { token: admin });

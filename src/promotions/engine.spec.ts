@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
-import { applyPromotions, isPromoActive, PromoRule } from './engine';
+import { applyPromotions, isPromoActive, PromoRule, promosFor } from './engine';
 
 const base: PromoRule = {
   id: 'p1', name: 'Promo', type: 'PERCENT_OFF', value: 10, allProducts: false, productIds: ['a'], categoryIds: [],
@@ -54,5 +54,17 @@ describe('promotion engine', () => {
     expect(applyPromotions([line('a', 4.99, 0.755)], [base], 's1', at, TZ)[0].discount).toBe(0.38); // 3.77 * 10%
     // buy X get Y counts only whole units
     expect(applyPromotions([line('a', 2, 2.9)], [{ ...base, type: 'BUY_X_GET_Y', buyQty: 1, getQty: 1 }], 's1', at, TZ)[0].discount).toBe(2);
+  });
+});
+
+describe('promosFor (Sold on)', () => {
+  const till = { ...base, id: 'till' }; // older rows: no flags = POS tills only
+  const both = { ...base, id: 'both', onTill: true, onBrown: true };
+  const brownOnly = { ...base, id: 'brown', onTill: false, onBrown: true };
+  it('tills get every promotion not switched off for tills', () => {
+    expect(promosFor([till, both, brownOnly], 'TILL').map((r) => r.id)).toEqual(['till', 'both']);
+  });
+  it('the BROWN App gets only promotions ticked for it', () => {
+    expect(promosFor([till, both, brownOnly], 'BROWN').map((r) => r.id)).toEqual(['both', 'brown']);
   });
 });

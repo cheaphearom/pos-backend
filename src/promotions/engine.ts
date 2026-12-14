@@ -41,6 +41,15 @@ export interface PromoRule {
   endMinute?: number | null;
   priority: number;
   isActive: boolean;
+  /** Sold on the POS tills (and own online orders); missing = yes */
+  onTill?: boolean;
+  /** Sold on BROWN App checkouts and orders; missing = no */
+  onBrown?: boolean;
+}
+
+/** The promotions for a channel: the tills, or BROWN App checkouts and orders */
+export function promosFor<T extends Pick<PromoRule, 'onTill' | 'onBrown'>>(rules: T[], channel: 'TILL' | 'BROWN'): T[] {
+  return rules.filter((r) => (channel === 'BROWN' ? r.onBrown === true : r.onTill !== false));
 }
 
 export interface PromoLine {

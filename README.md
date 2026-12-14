@@ -457,7 +457,34 @@ for a member with the same phone, and counts in reports with channel `BROWN`.
 2. Each store's **BROWN outlet id** (idoutlet) is set in Stores, the same field the menu sync uses.
 3. Items are found by their **BROWN item id** (the product SKU written by the menu sync), options by name.
 
-`POST /api/v1/brown/orders`
+All `/brown/*` calls have their own rate limit, `BROWN_RATE_LIMIT_PER_MINUTE` (default 3000 per minute for each call),
+because one key carries every outlet's checkouts and orders. Tills keep `RATE_LIMIT_PER_MINUTE`.
+
+**Checkout: `POST /api/v1/brown/quote`**
+
+BROWN calls this while the customer is at checkout, to show the subtotal, promotions and total before payment.
+Nothing is saved. The body is the order's `outletId` (or `storeCode`), `serviceType` and `items`, as below.
+
+```json
+{
+  "store": { "code": "PP01", "name": "Phnom Penh - Central", "outletId": "820161780837506397" },
+  "currency": "USD",
+  "lines": [
+    { "sku": "1001", "name": "Iced Latte", "quantity": 2, "unitPrice": 3.3, "options": ["L", "Less Sweet-50%"],
+      "promotion": { "name": "App weekend 20%", "discount": 1.32 }, "total": 5.28 }
+  ],
+  "subtotal": 6.6, "discountTotal": 1.32, "taxTotal": 0.53, "total": 5.81, "warnings": []
+}
+```
+
+The order sent after payment is priced the same way, so `total` from the quote gives `priceMatches: true`.
+`422` for the same reasons as an order.
+
+**Promotions for the BROWN App** are set up in the POS (Marketing → Promotions). Each promotion has **Sold on**:
+*POS tills* (the tills and the store's own online orders) and/or *BROWN App*. Only promotions with *BROWN App* ticked
+apply to quotes and orders from BROWN; promotions made before this setting are tills only.
+
+**Order: `POST /api/v1/brown/orders`**
 
 ```json
 {
@@ -490,7 +517,19 @@ for a member with the same phone, and counts in reports with channel `BROWN`.
   `refunded`, with `queueNo`, `receiptNo`, `readyAt` and `collectedAt`.
 - Webhook event **`order.status`** (register BROWN's URL for it): sent when the order arrives and each time the
   barista screen moves it. `data`: `{ orderNo, saleId, receiptNo, queueNo, status, kitchenStatus, store: { code, outletId }, readyAt, collectedAt }`.
-- Cancelling or refunding a BROWN order is done by staff from Sales (refund); BROWN then sees `refunded`.
+- After the barista has started, cancelling or refunding is done by staff from Sales (refund); BROWN then sees `refunded`.
+
+**Status from BROWN: `POST /api/v1/brown/orders/{orderNo}/status`**
+
+```json
+{ "status": "cancelled", "reason": "Customer cancelled in the app" }
+```
+
+- `cancelled`: only while the barista has not started it. The sale is voided (stock goes back, points are
+  reversed) and the ticket leaves the barista screen. Once it is being made: `409`, ask the store.
+- `picked_up`: the customer or rider collected it. Only when it is `ready` (`409` before that); it becomes `collected`.
+- Answer `200`: the same fields as `GET`, plus `changed` (`false` when it already had that status, so retries are safe).
+  Each change is also sent as an `order.status` webhook.
 
 Test: `npm run test:brown-orders`.
 
