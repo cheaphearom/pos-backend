@@ -48,6 +48,10 @@ export class CreatePromotionDto {
   @IsOptional() @IsArray() @ArrayUnique() @IsUUID('all', { each: true })
   storeIds?: string[];
 
+  /** Only members of these types (Customers → Member types). Empty = everyone */
+  @IsOptional() @IsArray() @ArrayUnique() @IsUUID('all', { each: true })
+  customerTypeIds?: string[];
+
   @IsOptional() @IsDateString()
   startsAt?: string;
 
@@ -94,7 +98,7 @@ export function toRule(p: Prisma.PromotionGetPayload<object>): PromoRule {
     id: p.id, name: p.name, type: p.type, value: p.value.toString(), buyQty: p.buyQty, getQty: p.getQty,
     allProducts: p.allProducts, productIds: p.productIds ?? [], categoryIds: p.categoryIds ?? [], storeIds: p.storeIds ?? [],
     startsAt: p.startsAt, endsAt: p.endsAt, daysOfWeek: p.daysOfWeek ?? [], startMinute: p.startMinute, endMinute: p.endMinute,
-    priority: p.priority, isActive: p.isActive, onTill: p.onTill, onBrown: p.onBrown,
+    priority: p.priority, isActive: p.isActive, onTill: p.onTill, onBrown: p.onBrown, customerTypeIds: p.customerTypeIds ?? [],
   };
 }
 
@@ -265,7 +269,7 @@ export class PromotionsController {
 function promoSnapshot(p: Prisma.PromotionGetPayload<object>) {
   const r = p as unknown as Record<string, unknown>;
   const plain = (v: unknown) => (v instanceof Date ? v.toISOString() : v !== null && typeof v === 'object' && 'toFixed' in (v as object) ? Number(v) : v);
-  const keys = ['name', 'description', 'type', 'value', 'buyQty', 'getQty', 'isActive', 'allProducts', 'productIds', 'categoryIds', 'storeIds', 'startsAt', 'endsAt', 'daysOfWeek', 'startMinute', 'endMinute', 'priority', 'onTill', 'onBrown'];
+  const keys = ['name', 'description', 'type', 'value', 'buyQty', 'getQty', 'isActive', 'allProducts', 'productIds', 'categoryIds', 'storeIds', 'startsAt', 'endsAt', 'daysOfWeek', 'startMinute', 'endMinute', 'priority', 'onTill', 'onBrown', 'customerTypeIds'];
   return Object.fromEntries(keys.filter((k) => k in r).map((k) => [k, plain(r[k])]));
 }
 

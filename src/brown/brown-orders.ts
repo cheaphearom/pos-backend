@@ -55,6 +55,10 @@ export class BrownCustomerDto {
 
   @IsOptional() @Matches(/^[0-9+ ]{6,20}$/, { message: 'customer.phone looks wrong' })
   phone?: string;
+
+  /** Member type code from BROWN, e.g. STAFF. Used for member-type deals, and saved on the member with this phone. */
+  @IsOptional() @IsString() @MaxLength(20)
+  type?: string;
 }
 
 export class BrownOrderDto {
@@ -112,6 +116,10 @@ export class BrownQuoteDto {
 
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(50) @ValidateNested({ each: true }) @Type(() => BrownOrderItemDto)
   items: BrownOrderItemDto[];
+
+  /** The customer at checkout: phone (to find the member) and/or member type, for member-type promotions */
+  @IsOptional() @ValidateNested() @Type(() => BrownCustomerDto)
+  customer?: BrownCustomerDto;
 }
 
 /** A status change sent by BROWN */
@@ -225,11 +233,34 @@ export class BrownOrdersService {
   }
 
   /** Prices a BROWN cart for the app's checkout. Nothing is saved. */
+  /**
+   * The member (by phone) and the member type for pricing: the type BROWN sends wins over the member's own type.
+   * An unknown or switched-off type code is ignored with a warning.
+   */
+  private async customerOf(dto: { customer?: BrownCustomerDto }, warnings: string[]) {
+    const phone = normalizePhone(dto.customer?.phone);
+    const member = phone
+      ? await this.prisma.customer.findUnique({ where: { phone }, select: { id: true, isActive: true, typeId: true, type: { select: { code: true, isActive: true } } } })
+      : null;
+    const active = member?.isActive ? member : null;
+    let typeId: string | null = active?.type?.isActive ? active.typeId : null;
+    let typeCode: string | null = typeId ? active!.type!.code : null;
+    let sent: { id: string; code: string } | null = null;
+    const code = dto.customer?.type?.trim().toUpperCase();
+    if (code) {
+      const t = await this.prisma.customerType.findUnique({ where: { code }, select: { id: true, code: true, isActive: true } });
+      if (!t?.isActive) warnings.push(`Member type ${code} is not set up in the POS (Customers → Member types): member-type deals do not apply`);
+      else { sent = t; typeId = t.id; typeCode = t.code; }
+    }
+    return { phone, member: active, typeId, typeCode, sent };
+  }
+
   async quote(p: Principal, dto: BrownQuoteDto) {
     const { store, items, warnings } = await this.prepare(p, dto);
+    const who = await this.customerOf(dto, warnings);
     let q;
     try {
-      q = await this.sales.quote({ storeId: store.id, items }, { online: true, brown: true });
+      q = await this.sales.quote({ storeId: store.id, items, customerId: who.member?.id }, { online: true, brown: true, memberTypeId: who.typeId });
     } catch (e) {
       throw new UnprocessableEntityException(`Cannot price the order: ${(e as Error).message}`);
     }
@@ -246,6 +277,7 @@ export class BrownOrdersService {
         total: money(l.total),
       })),
       subtotal: money(q.subtotal), discountTotal: money(q.discountTotal), taxTotal: money(q.taxTotal), total: money(q.total),
+      member: !!who.member, memberType: who.typeCode,
       warnings,
     };
   }
@@ -261,14 +293,13 @@ export class BrownOrdersService {
 
     const { store, items, warnings } = await this.prepare(p, dto);
 
-    // A member with the same phone earns points
-    const phone = normalizePhone(dto.customer?.phone);
-    const member = phone ? await this.prisma.customer.findUnique({ where: { phone }, select: { id: true, isActive: true } }) : null;
+    // A member with the same phone earns points; the member type picks member-type deals
+    const { phone, member, typeId, typeCode, sent } = await this.customerOf(dto, warnings);
 
     // The POS App price is what the sale records; BROWN's total is compared with it
     let quote;
     try {
-      quote = await this.sales.quote({ storeId: store.id, items }, { online: true, brown: true });
+      quote = await this.sales.quote({ storeId: store.id, items, customerId: member?.id }, { online: true, brown: true, memberTypeId: typeId });
     } catch (e) {
       throw new UnprocessableEntityException(`Cannot price the order: ${(e as Error).message}`);
     }
@@ -289,21 +320,26 @@ export class BrownOrdersService {
         clientRef,
         channel: 'BROWN',
         orderType: ORDER_TYPE[dto.serviceType],
-        customerId: member?.isActive ? member.id : undefined,
+        customerId: member?.id,
         items,
         payments: posTotal > 0 ? [{ method: 'E_WALLET', amount: posTotal, reference }] : [],
         note,
-      } as any, { appOrder: true, brown: true });
+      } as any, { appOrder: true, brown: true, memberTypeId: typeId });
     } catch (e) {
       if (e instanceof ForbiddenException) throw e;
       const msg = (e as Error).message;
       logEvent('warn', 'brown_order_failed', 'BROWN order could not be recorded', { storeId: store.id, storeName: store.name, reason: msg.slice(0, 200) });
       throw new UnprocessableEntityException(`Order ${orderNo} could not be recorded: ${msg}`);
     }
-    logEvent('info', 'brown_order_created', 'BROWN order recorded', { storeId: store.id, storeName: store.name, orderType: ORDER_TYPE[dto.serviceType], amount: posTotal, priceMatches, member: !!member?.isActive });
+    // BROWN is a source of member types: keep the member's type in step with what the app sent
+    if (member && sent && member.typeId !== sent.id) {
+      await this.prisma.customer.update({ where: { id: member.id }, data: { typeId: sent.id } });
+      logEvent('info', 'brown_member_type', 'Member type set from the BROWN App', { storeId: store.id, memberType: sent.code });
+    }
+    logEvent('info', 'brown_order_created', 'BROWN order recorded', { storeId: store.id, storeName: store.name, orderType: ORDER_TYPE[dto.serviceType], amount: posTotal, priceMatches, member: !!member });
     if (!priceMatches) this.log.warn(`BROWN order ${orderNo}: app total ${dto.total} vs POS ${posTotal}`);
     const row = await this.prisma.sale.findUniqueOrThrow({ where: { id: sale.id }, select: SALE_VIEW });
-    return { ...this.view(orderNo, row), repeated: false, priceMatches, appTotal: dto.total, member: !!member?.isActive, warnings };
+    return { ...this.view(orderNo, row), repeated: false, priceMatches, appTotal: dto.total, member: !!member, memberType: typeCode, warnings };
   }
 
   async get(p: Principal, orderNo: string) {

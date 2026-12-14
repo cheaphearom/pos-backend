@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
-import { applyPromotions, isPromoActive, PromoRule, promosFor } from './engine';
+import { applyPromotions, isPromoActive, PromoRule, promosFor, promosForMember } from './engine';
 
 const base: PromoRule = {
   id: 'p1', name: 'Promo', type: 'PERCENT_OFF', value: 10, allProducts: false, productIds: ['a'], categoryIds: [],
@@ -66,5 +66,17 @@ describe('promosFor (Sold on)', () => {
   });
   it('the BROWN App gets only promotions ticked for it', () => {
     expect(promosFor([till, both, brownOnly], 'BROWN').map((r) => r.id)).toEqual(['both', 'brown']);
+  });
+});
+
+describe('promosForMember (member types)', () => {
+  const all = { ...base, id: 'all' };
+  const staff = { ...base, id: 'staff', customerTypeIds: ['t-staff'] };
+  const isi = { ...base, id: 'isi', customerTypeIds: ['t-isi', 't-gisi'] };
+  it('no member type: only promotions for everyone', () => {
+    expect(promosForMember([all, staff, isi], null).map((r) => r.id)).toEqual(['all']);
+  });
+  it('a member type gets everyone promotions and its own', () => {
+    expect(promosForMember([all, staff, isi], 't-gisi').map((r) => r.id)).toEqual(['all', 'isi']);
   });
 });

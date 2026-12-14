@@ -628,6 +628,8 @@ model Customer {
   appLastSeenAt   DateTime? @map("app_last_seen_at")
   /// Raising this logs the member out of the app on every phone
   appTokenVersion Int       @default(0) @map("app_token_version")
+  /// Member type, e.g. STAFF: limits which promotions, coupons and gift vouchers the member gets
+  typeId          String?   @map("type_id") @db.Uuid
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
@@ -635,9 +637,27 @@ model Customer {
   onlineOrders OnlineOrder[]
   loyaltyTxns  LoyaltyTransaction[]
   walletCards  WalletCard[]
+  type         CustomerType?        @relation(fields: [typeId], references: [id])
 
   @@index([name])
+  @@index([typeId])
   @@map("customers")
+}
+
+/// Member types (e.g. STAFF, GSTAFF, ISI, GISI), managed in the admin. Promotions, coupon campaigns and gift voucher
+/// batches can be limited to chosen types; they then apply only when a member of that type is on the sale.
+model CustomerType {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique @db.VarChar(20)
+  name      String   @db.VarChar(100)
+  note      String?  @db.VarChar(300)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  customers Customer[]
+
+  @@map("customer_types")
 }
 
 model LoyaltyTransaction {
@@ -1001,29 +1021,31 @@ enum PromotionType {
 }
 
 model Promotion {
-  id          String        @id @default(uuid()) @db.Uuid
-  name        String        @db.VarChar(100) // shown on receipts
-  description String?
-  type        PromotionType
-  value       Decimal       @default(0) @db.Decimal(14, 4)
-  buyQty      Int?          @map("buy_qty")
-  getQty      Int?          @map("get_qty")
-  allProducts Boolean       @default(false) @map("all_products")
-  productIds  String[]      @default([]) @map("product_ids")
-  categoryIds String[]      @default([]) @map("category_ids")
-  storeIds    String[]      @default([]) @map("store_ids") // empty = all stores
-  startsAt    DateTime?     @map("starts_at")
-  endsAt      DateTime?     @map("ends_at")
-  daysOfWeek  Int[]         @default([]) @map("days_of_week") // 0 = Sunday ... 6 = Saturday; empty = every day
-  startMinute Int?          @map("start_minute") // happy hour start, minutes after midnight (store time)
-  endMinute   Int?          @map("end_minute")
-  priority    Int           @default(0)
-  isActive    Boolean       @default(true) @map("is_active")
+  id              String        @id @default(uuid()) @db.Uuid
+  name            String        @db.VarChar(100) // shown on receipts
+  description     String?
+  type            PromotionType
+  value           Decimal       @default(0) @db.Decimal(14, 4)
+  buyQty          Int?          @map("buy_qty")
+  getQty          Int?          @map("get_qty")
+  allProducts     Boolean       @default(false) @map("all_products")
+  productIds      String[]      @default([]) @map("product_ids")
+  categoryIds     String[]      @default([]) @map("category_ids")
+  storeIds        String[]      @default([]) @map("store_ids") // empty = all stores
+  startsAt        DateTime?     @map("starts_at")
+  endsAt          DateTime?     @map("ends_at")
+  daysOfWeek      Int[]         @default([]) @map("days_of_week") // 0 = Sunday ... 6 = Saturday; empty = every day
+  startMinute     Int?          @map("start_minute") // happy hour start, minutes after midnight (store time)
+  endMinute       Int?          @map("end_minute")
+  priority        Int           @default(0)
+  isActive        Boolean       @default(true) @map("is_active")
   /// Sold on: POS tills (and the store's own online orders) and/or BROWN App checkouts and orders
-  onTill      Boolean       @default(true) @map("on_till")
-  onBrown     Boolean       @default(false) @map("on_brown")
-  createdAt   DateTime      @default(now()) @map("created_at")
-  updatedAt   DateTime      @updatedAt @map("updated_at")
+  onTill          Boolean       @default(true) @map("on_till")
+  onBrown         Boolean       @default(false) @map("on_brown")
+  /// Only members of these types (empty = everyone)
+  customerTypeIds String[]      @default([]) @map("customer_type_ids")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
 
   saleItems SaleItem[]
 
@@ -1155,6 +1177,8 @@ model CouponCampaign {
   usageLimit       Int?       @map("usage_limit") // total uses of the whole campaign
   perCustomerLimit Int?       @map("per_customer_limit")
   membersOnly      Boolean    @default(false) @map("members_only")
+  /// Only members of these types (empty = anyone the rules above allow)
+  customerTypeIds  String[]   @default([]) @map("customer_type_ids")
   isActive         Boolean    @default(true) @map("is_active")
   usedCount        Int        @default(0) @map("used_count")
   createdAt        DateTime   @default(now()) @map("created_at")
@@ -1211,14 +1235,16 @@ enum VoucherStatus {
 }
 
 model VoucherBatch {
-  id        String    @id @default(uuid()) @db.Uuid
-  name      String    @db.VarChar(100)
-  value     Decimal   @db.Decimal(14, 2)
+  id              String    @id @default(uuid()) @db.Uuid
+  name            String    @db.VarChar(100)
+  value           Decimal   @db.Decimal(14, 2)
   /// true = customers buy them (money in; activated when sold). false = given free (promotion), active at once.
-  sold      Boolean   @default(true)
-  expiresAt DateTime? @map("expires_at")
-  count     Int
-  createdAt DateTime  @default(now()) @map("created_at")
+  sold            Boolean   @default(true)
+  expiresAt       DateTime? @map("expires_at")
+  count           Int
+  /// Only members of these types can spend them (empty = anyone)
+  customerTypeIds String[]  @default([]) @map("customer_type_ids")
+  createdAt       DateTime  @default(now()) @map("created_at")
 
   vouchers Voucher[]
 

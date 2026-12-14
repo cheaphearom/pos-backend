@@ -2,7 +2,7 @@
 // Proprietary and confidential: see the LICENSE file.
 import { Audit, fieldsOf, safeBody } from '../audit/audited';
 import { AuditService } from '../audit/audit.module';
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiSecurity, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { CurrentPrincipal, Roles, Scopes } from '../common/decorators';
@@ -10,6 +10,11 @@ import { Principal } from '../common/principal';
 import { PageQueryDto } from '../common/pagination';
 import { AdjustPointsDto, CreateCustomerDto, CustomerQueryDto, UpdateCustomerDto } from './customers.dto';
 import { CustomersService } from './customers.service';
+
+/** A member type gives staff deals, so cashiers cannot set it (store managers and above, and API keys, can). */
+function assertCanSetType(p: Principal, dto: { typeId?: string | null }) {
+  if (dto.typeId !== undefined && p.kind === 'user' && p.role === Role.CASHIER) throw new ForbiddenException('Only a store manager can set the member type');
+}
 
 @ApiTags('Customers & Loyalty')
 @ApiBearerAuth()
@@ -62,14 +67,16 @@ export class CustomersController {
   @Scopes('customers:write')
   @Post()
   @Audit('CUSTOMER_CREATED', ({ result: r }) => ({ entityType: 'customer', entityId: r?.code, summary: `Member ${r?.name} (${r?.code}) registered` }))
-  create(@Body() dto: CreateCustomerDto) {
+  create(@CurrentPrincipal() p: Principal, @Body() dto: CreateCustomerDto) {
+    assertCanSetType(p, dto);
     return this.customers.create(dto);
   }
 
   @Scopes('customers:write')
   @Patch(':id')
   @Audit('CUSTOMER_CHANGED', ({ result: r, body }) => ({ entityType: 'customer', entityId: r?.code, summary: `Member ${r?.name} (${r?.code}): ${fieldsOf(body)}`, details: safeBody(body) }))
-  update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateCustomerDto) {
+  update(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateCustomerDto) {
+    assertCanSetType(p, dto);
     return this.customers.update(id, dto);
   }
 

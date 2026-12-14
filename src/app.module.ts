@@ -47,6 +47,7 @@ import { StoresModule } from './stores/stores.module';
 import { PartnersModule } from './partners/partners.module';
 import { SaleTypePricesModule } from './prices/sale-type-prices.module';
 import { StoreGroupsModule } from './store-groups/store-groups.module';
+import { CustomerTypesModule } from './customer-types/customer-types.module';
 import { ZonesModule } from './zones/zones.module';
 import { PrintersModule } from './printers/printers.module';
 import { UsersModule } from './users/users.module';
@@ -65,6 +66,7 @@ import { WebhooksModule } from './webhooks/webhooks.module';
     StoresModule,
     StoreGroupsModule,
     ZonesModule,
+    CustomerTypesModule,
     PrintersModule,
     PartnersModule,
     SaleTypePricesModule,

@@ -45,11 +45,18 @@ export interface PromoRule {
   onTill?: boolean;
   /** Sold on BROWN App checkouts and orders; missing = no */
   onBrown?: boolean;
+  /** Only for members of these types (ids); empty or missing = everyone */
+  customerTypeIds?: string[];
 }
 
 /** The promotions for a channel: the tills, or BROWN App checkouts and orders */
 export function promosFor<T extends Pick<PromoRule, 'onTill' | 'onBrown'>>(rules: T[], channel: 'TILL' | 'BROWN'): T[] {
   return rules.filter((r) => (channel === 'BROWN' ? r.onBrown === true : r.onTill !== false));
+}
+
+/** The promotions for the sale's member type (null = no member, or a member without a type) */
+export function promosForMember<T extends Pick<PromoRule, 'customerTypeIds'>>(rules: T[], typeId: string | null | undefined): T[] {
+  return rules.filter((r) => !r.customerTypeIds?.length || (!!typeId && r.customerTypeIds.includes(typeId)));
 }
 
 export interface PromoLine {

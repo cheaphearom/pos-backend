@@ -17,7 +17,7 @@ const MAX_PIN_FAILURES = 5;
 const cardView = {
   id: true, cardNumber: true, serialNumber: true, status: true, balance: true, note: true,
   issuedAt: true, activatedAt: true, lastUsedAt: true, pinHash: true, pinFailures: true,
-  customer: { select: { id: true, code: true, name: true, phone: true, points: true } },
+  customer: { select: { id: true, code: true, name: true, phone: true, points: true, typeId: true, type: { select: { id: true, code: true, name: true, isActive: true } } } },
 } satisfies Prisma.WalletCardSelect;
 
 type CardRow = Prisma.WalletCardGetPayload<{ select: typeof cardView }>;

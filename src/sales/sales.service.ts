@@ -17,7 +17,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { tillCode } from '../tills/tills.module';
 import { WebhooksService } from '../webhooks/webhooks.service';
 import { priceSale, PricingError } from './pricing';
-import { applyPromotions, promosFor } from '../promotions/engine';
+import { applyPromotions, promosFor, promosForMember } from '../promotions/engine';
+import { memberTypeId } from '../customer-types/customer-types.module';
 import { PromotionsService } from '../promotions/promotions.module';
 import { KhqrService } from '../payments/payments.module';
 import { WalletService } from '../wallet/wallet.service';
@@ -76,7 +77,7 @@ export class SalesService {
    * @param opts.walletVerified the wallet owner already proved who they are (member app login),
    *        so the card PIN is not asked again.
    */
-  async create(p: Principal, dto: CreateSaleDto, opts: { walletVerified?: boolean; appOrder?: boolean; brown?: boolean } = {}) {
+  async create(p: Principal, dto: CreateSaleDto, opts: { walletVerified?: boolean; appOrder?: boolean; brown?: boolean; memberTypeId?: string | null } = {}) {
     const start = Date.now();
     const methods = [...new Set((dto.payments ?? []).map((x) => x.method))].join(',');
     try {
@@ -98,7 +99,7 @@ export class SalesService {
     }
   }
 
-  private async createSale(p: Principal, dto: CreateSaleDto, opts: { walletVerified?: boolean; appOrder?: boolean; brown?: boolean } = {}) {
+  private async createSale(p: Principal, dto: CreateSaleDto, opts: { walletVerified?: boolean; appOrder?: boolean; brown?: boolean; memberTypeId?: string | null } = {}) {
     assertStoreAccess(p, dto.storeId);
 
     if (dto.clientRef) {
@@ -140,7 +141,7 @@ export class SalesService {
 
     // the sale type sets the price: dine-in, take-away or app (online order); a partner order uses the partner's prices
     const saleType = saleTypeOf({ partner: !!partner, online: !!dto.onlineOrderId || !!opts.appOrder, orderType: dto.orderType ?? (store.hasKitchen ? 'TAKEAWAY' : 'RETAIL') });
-    const { lines, usage, coupon, priced } = await this.buildPricing({ ...dto, partnerId: partner?.id }, store, offlineAt, { saleType, brown: opts.brown });
+    const { lines, usage, coupon, priced } = await this.buildPricing({ ...dto, partnerId: partner?.id }, store, offlineAt, { saleType, brown: opts.brown, memberTypeId: opts.memberTypeId });
 
     // Cashier controls: a manual discount above the store's limit needs a manager PIN (promotions,
     // coupons and points do not count: they follow their own rules).
@@ -300,7 +301,7 @@ export class SalesService {
           if (coupon) await this.coupons.redeem(tx, coupon, { saleId: created.id, storeId: dto.storeId, customerId: dto.customerId, discount: coupon.discount });
           for (const pay of dto.payments.filter((x) => x.method === 'VOUCHER')) {
             if (!pay.reference) throw new BadRequestException('Scan the voucher code');
-            await this.vouchers.spend(tx, pay.reference, pay.amount, { saleId: created.id, storeId: dto.storeId });
+            await this.vouchers.spend(tx, pay.reference, pay.amount, { saleId: created.id, storeId: dto.storeId, customerId: dto.customerId });
           }
 
           // Wallet cards: take the money off the balance (fails the whole sale if not enough).
@@ -388,8 +389,10 @@ export class SalesService {
     dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId' | 'discount' | 'discountPercent' | 'partnerId'>,
     store: { taxRate: Prisma.Decimal; groupId?: string | null },
     offlineAt?: Date,
-    opts: { online?: boolean; saleType?: SaleType | null; brown?: boolean } = {},
+    opts: { online?: boolean; saleType?: SaleType | null; brown?: boolean; memberTypeId?: string | null } = {},
   ) {
+    // Member type (STAFF, ISI…): deals limited to types apply only for the sale's member. BROWN may send the type itself.
+    const typeId = opts.memberTypeId !== undefined ? opts.memberTypeId : await memberTypeId(this.prisma, dto.customerId);
     // Load products with this store's price.
     const productIds = [...new Set(dto.items.map((i) => i.productId))];
     const products = await this.prisma.product.findMany({
@@ -463,7 +466,7 @@ export class SalesService {
     // Delivery partner orders get none: the partner sets the price (same rule on the POS).
     const promoResults = applyPromotions(
       baseLines.map((l) => ({ productId: l.prod.id, categoryId: l.prod.categoryId, price: l.unitPrice.toString(), quantity: l.item.quantity })),
-      dto.partnerId ? [] : promosFor(await this.promotions.forStore(dto.storeId), opts.brown ? 'BROWN' : 'TILL'),
+      dto.partnerId ? [] : promosForMember(promosFor(await this.promotions.forStore(dto.storeId), opts.brown ? 'BROWN' : 'TILL'), typeId),
       dto.storeId,
       offlineAt ?? new Date(),
       REPORT_TIMEZONE,
@@ -485,7 +488,7 @@ export class SalesService {
         productId: l.prod.id, categoryId: l.prod.categoryId,
         net: l.unitPrice.mul(l.item.quantity).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).minus(l.lineDiscount).toNumber(),
       }));
-      coupon = await this.coupons.check(dto.couponCode, { storeId: dto.storeId, customerId: dto.customerId, lines: couponLines });
+      coupon = await this.coupons.check(dto.couponCode, { storeId: dto.storeId, customerId: dto.customerId, memberTypeId: typeId, lines: couponLines });
     }
 
     let priced;
@@ -504,7 +507,7 @@ export class SalesService {
   }
 
   /** Price a basket without saving anything (online ordering shows this before payment). */
-  async quote(dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId'>, opts: { online?: boolean; saleType?: SaleType | null; brown?: boolean } = {}) {
+  async quote(dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId'>, opts: { online?: boolean; saleType?: SaleType | null; brown?: boolean; memberTypeId?: string | null } = {}) {
     const store = await this.prisma.store.findUniqueOrThrow({ where: { id: dto.storeId } });
     const { lines, priced, coupon } = await this.buildPricing(dto, store, undefined, { ...opts, saleType: opts.online ? 'APP' : opts.saleType });
     return {

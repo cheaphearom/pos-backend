@@ -11,6 +11,9 @@ import { AdjustPointsDto, CreateCustomerDto, CustomerQueryDto, UpdateCustomerDto
 import { changePoints, valueOfPoints } from './loyalty';
 import { normalizePhone } from './phone';
 
+/** The member type shown with a member (code and name; isActive false = switched off, deals ignore it) */
+const TYPE = { type: { select: { id: true, code: true, name: true, isActive: true } } } as const;
+
 /** New member number, e.g. M1234567842 */
 export const newMemberCode = () => `M${Date.now().toString().slice(-8)}${randomInt(10, 99)}`;
 
@@ -23,8 +26,10 @@ export class CustomersService {
   ) {}
 
   async list(q: CustomerQueryDto) {
+    const typeWhere: Prisma.CustomerWhereInput = q.typeId ? { typeId: q.typeId === 'none' ? null : q.typeId } : {};
     const where: Prisma.CustomerWhereInput = q.search
       ? {
+          ...typeWhere,
           OR: [
             { name: { contains: q.search, mode: 'insensitive' } },
             { phone: { contains: normalizePhone(q.search) || q.search } },
@@ -32,23 +37,23 @@ export class CustomersService {
             { code: q.search },
           ],
         }
-      : {};
+      : typeWhere;
     const [rows, total] = await Promise.all([
-      this.prisma.customer.findMany({ where, orderBy: { createdAt: 'desc' }, ...pageArgs(q) }),
+      this.prisma.customer.findMany({ where, orderBy: { createdAt: 'desc' }, include: TYPE, ...pageArgs(q) }),
       this.prisma.customer.count({ where }),
     ]);
     return toPage(rows, total, q);
   }
 
   async get(id: string) {
-    const c = await this.prisma.customer.findUniqueOrThrow({ where: { id } });
+    const c = await this.prisma.customer.findUniqueOrThrow({ where: { id }, include: TYPE });
     return { ...c, pointsValue: valueOfPoints(c.points) };
   }
 
   /** POS: find a member by phone or card number. */
   async lookup(code: string) {
     const phone = normalizePhone(code);
-    const c = await this.prisma.customer.findFirst({ where: { isActive: true, OR: [...(phone ? [{ phone }] : []), { phone: code }, { code }] } });
+    const c = await this.prisma.customer.findFirst({ where: { isActive: true, OR: [...(phone ? [{ phone }] : []), { phone: code }, { code }] }, include: TYPE });
     if (!c) throw new NotFoundException('Customer not found');
     return { ...c, pointsValue: valueOfPoints(c.points) };
   }
@@ -56,13 +61,14 @@ export class CustomersService {
   async create(dto: CreateCustomerDto) {
     const customer = await this.prisma.customer.create({
       data: { ...dto, phone: normalizePhone(dto.phone), code: dto.code ?? newMemberCode() },
+      include: TYPE,
     });
     await this.webhooks.emit('customer.created', customer);
     return customer;
   }
 
   update(id: string, dto: UpdateCustomerDto) {
-    return this.prisma.customer.update({ where: { id }, data: { ...dto, ...(dto.phone !== undefined && { phone: normalizePhone(dto.phone) }) } });
+    return this.prisma.customer.update({ where: { id }, data: { ...dto, ...(dto.phone !== undefined && { phone: normalizePhone(dto.phone) }) }, include: TYPE });
   }
 
   async adjustPoints(id: string, dto: AdjustPointsDto) {

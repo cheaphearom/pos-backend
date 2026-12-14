@@ -5,7 +5,8 @@ import { BadRequestException, Body, Controller, Get, Injectable, Module, NotFoun
 import { ApiBearerAuth, ApiSecurity, ApiTags } from '@nestjs/swagger';
 import { PaymentMethod, Prisma, Role, VoucherStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsBoolean, IsDateString, IsEnum, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import { ArrayUnique, IsArray, IsBoolean, IsDateString, IsEnum, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import { assertMemberType, memberTypeId } from '../customer-types/customer-types.module';
 import { CurrentPrincipal, Permission, Roles, Scopes } from '../common/decorators';
 import { PageQueryDto, pageArgs, toPage } from '../common/pagination';
 import { assertStoreAccess, Principal, userIdOf } from '../common/principal';
@@ -31,6 +32,10 @@ export class CreateBatchDto {
 
   @IsOptional() @IsDateString()
   expiresAt?: string;
+
+  /** Only members of these types can spend them (Customers → Member types). Empty = anyone */
+  @IsOptional() @IsArray() @ArrayUnique() @IsUUID('all', { each: true })
+  customerTypeIds?: string[];
 }
 
 export class SellVoucherDto {
@@ -80,7 +85,7 @@ export class VouchersService {
   }
 
   async createBatch(dto: CreateBatchDto) {
-    const batch = await this.prisma.voucherBatch.create({ data: { name: dto.name, value: dto.value, count: dto.count, sold: dto.sold, expiresAt: dto.expiresAt } });
+    const batch = await this.prisma.voucherBatch.create({ data: { name: dto.name, value: dto.value, count: dto.count, sold: dto.sold, expiresAt: dto.expiresAt, customerTypeIds: dto.customerTypeIds ?? [] } });
     const codes = new Set<string>();
     while (codes.size < dto.count) codes.add('GV' + randomCode(10));
     await this.prisma.voucher.createMany({
@@ -104,7 +109,7 @@ export class VouchersService {
   async lookup(code: string) {
     const v = await this.prisma.voucher.findUnique({
       where: { code: code.trim().toUpperCase() },
-      include: { batch: { select: { name: true, sold: true } }, uses: { orderBy: { id: 'desc' }, take: 20 } },
+      include: { batch: { select: { name: true, sold: true, customerTypeIds: true } }, uses: { orderBy: { id: 'desc' }, take: 20 } },
     });
     if (!v) throw new NotFoundException('Voucher not found');
     return { ...v, expired: !!v.expiresAt && v.expiresAt < new Date() };
@@ -134,7 +139,12 @@ export class VouchersService {
   }
 
   /** Inside the sale transaction: spend from the voucher (atomic; no change is given on vouchers). */
-  async spend(tx: Prisma.TransactionClient, code: string, amount: number, ctx: { saleId: string; storeId: string }) {
+  async spend(tx: Prisma.TransactionClient, code: string, amount: number, ctx: { saleId: string; storeId: string; customerId?: string | null }) {
+    // A batch limited to member types: only a member of those types can spend it
+    const limit = await tx.voucher.findUnique({ where: { code: code.trim().toUpperCase() }, select: { batch: { select: { customerTypeIds: true } } } });
+    if (limit?.batch.customerTypeIds.length) {
+      await assertMemberType(this.prisma, limit.batch.customerTypeIds, await memberTypeId(tx, ctx.customerId), 'voucher');
+    }
     const rows = await tx.$queryRaw<{ id: string; balance: Prisma.Decimal }[]>`
       UPDATE vouchers
          SET balance = balance - ${D(amount)}::numeric,
