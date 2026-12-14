@@ -123,6 +123,7 @@ npm run test:store-groups
 ```bash
 npm run test:zones
 npm run test:printers
+npm run test:print-app
 ```
 
 ```bash
@@ -212,8 +213,25 @@ Each store is in one zone or none.
 - A store's printers must have different names and different IP + port; the same IP may be used in another store.
 - `GET /printers?storeId=` for everyone with access to the store (the till needs the list); `POST`, `PATCH /printers/:id`
   and `DELETE /printers/:id` for store managers (their stores), admins and super admins. Changes are in the audit log.
-- The browser cannot open a printer's IP, so these printers are used by the store's print app (next step). Until then
-  the POS prints through the browser. Test: `npm run test:printers`.
+- The browser cannot open a printer's IP, so these printers are used by the store's print app, **LOK Print**. Until it
+  is connected the POS prints through the browser. Test: `npm run test:printers`.
+
+## LOK Print (store print app)
+
+`lok-print/` is a small Windows service (Go) installed on one PC per store. It sends slips to the store's network
+printers (raw ESC/POS on port 9100): it cuts the paper and opens the cash drawer. See `lok-print/README.md` to build it.
+
+- **Connect:** Printers page → **Connect print app** makes a 6-digit code (`POST /printers/pair-code`, 15 minutes, one
+  use). `install.bat` asks for it and calls `POST /print-agent/pair`, which returns the app's key (`lp_...`). Only the
+  key's sha256 is stored (`print_agents`). Unlinking the app (`DELETE /printers/agents/:id`) stops its key working.
+- **Jobs:** the POS (or Test print) sends a slip as a PNG picture: `POST /printers/jobs` picks the printer (receipts →
+  the store's receipt printer, kitchen → its kitchen printers by station). `clientKey` makes a retry safe. The app
+  long-polls `GET /print-agent/jobs` and reports `POST /print-agent/jobs/:id/result`; a failed slip is tried 3 times,
+  5 seconds apart, then marked FAILED. Jobs are kept 7 days (`print_jobs`). `POST /printers/jobs/:id/reprint` prints
+  one again.
+- **Status:** the app checks each printer every 30 s (`POST /print-agent/status`); the page shows the app online
+  (seen in the last 90 s) and each printer reachable or the error.
+- Tests: `npm run test:print-app` (API), `cd lok-print && go test ./... && node test/e2e.mjs` (app against fake printers).
 
 ## Generate users (one click)
 

@@ -14,6 +14,7 @@ import { AuditService } from '../audit/audit.module';
 import { CurrentPrincipal, Roles } from '../common/decorators';
 import { assertStoreAccess, Principal, storeScope } from '../common/principal';
 import { PrismaService } from '../prisma/prisma.service';
+import { PrintAgentController, PrintJobsController, PrintQueue } from './print-app';
 
 /** An IPv4 address (each part 0-255) or a host name such as printer-1.local */
 const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
@@ -74,6 +75,7 @@ export class UpdatePrinterDto extends PartialType(CreatePrinterDto) {}
 const SELECT = {
   id: true, storeId: true, name: true, host: true, port: true, paperWidth: true, receipts: true, kitchen: true, stationIds: true,
   openDrawer: true, copies: true, isActive: true, note: true, createdAt: true, updatedAt: true,
+  reachable: true, lastCheckAt: true, lastError: true, lastPrintAt: true,
   store: { select: { code: true, name: true } },
 } satisfies Prisma.PrinterSelect;
 
@@ -169,5 +171,5 @@ export class PrintersController {
   }
 }
 
-@Module({ controllers: [PrintersController] })
+@Module({ controllers: [PrintersController, PrintJobsController, PrintAgentController], providers: [PrintQueue] })
 export class PrintersModule {}

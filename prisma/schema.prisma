@@ -141,6 +141,9 @@ model Store {
   displaySlides     DisplaySlide[]
   tills             Till[]
   printers          Printer[]
+  printAgents       PrintAgent[]
+  printJobs         PrintJob[]
+  printPairCodes    PrintPairCode[]
   priceChanges      PriceChange[]
   apiKeys           ApiKey[]
   purchaseOrders    PurchaseOrder[]
@@ -1778,32 +1781,116 @@ model ReportSend {
 /// A network receipt or kitchen printer in a store, reached by IP (raw ESC/POS on port 9100). The store's
 /// print app sends receipts and kitchen tickets to it; the browser cannot reach a printer's IP by itself.
 model Printer {
-  id         String   @id @default(uuid()) @db.Uuid
-  storeId    String   @map("store_id") @db.Uuid
-  name       String   @db.VarChar(60)
+  id          String    @id @default(uuid()) @db.Uuid
+  storeId     String    @map("store_id") @db.Uuid
+  name        String    @db.VarChar(60)
   /// IP address (e.g. 192.168.1.50) or a host name on the store's network
-  host       String   @db.VarChar(253)
-  port       Int      @default(9100)
+  host        String    @db.VarChar(253)
+  port        Int       @default(9100)
   /// Paper width in mm: 58 or 80
-  paperWidth Int      @default(80) @map("paper_width")
+  paperWidth  Int       @default(80) @map("paper_width")
   /// Prints customer receipts and cashier copies
-  receipts   Boolean  @default(true)
+  receipts    Boolean   @default(true)
   /// Prints kitchen tickets
-  kitchen    Boolean  @default(false)
+  kitchen     Boolean   @default(false)
   /// Kitchen stations it prints for (ids from stores.kitchen_stations). Empty = every kitchen ticket
-  stationIds String[] @default([]) @map("station_ids")
+  stationIds  String[]  @default([]) @map("station_ids")
   /// Opens the cash drawer plugged into it after a cash sale
-  openDrawer Boolean  @default(false) @map("open_drawer")
+  openDrawer  Boolean   @default(false) @map("open_drawer")
   /// How many copies of each slip (1-3)
-  copies     Int      @default(1)
-  isActive   Boolean  @default(true) @map("is_active")
-  note       String?  @db.VarChar(200)
-  createdAt  DateTime @default(now()) @map("created_at")
-  updatedAt  DateTime @updatedAt @map("updated_at")
+  copies      Int       @default(1)
+  isActive    Boolean   @default(true) @map("is_active")
+  note        String?   @db.VarChar(200)
+  /// Reported by the store's print app: can it reach the printer's IP, and the last problem
+  reachable   Boolean?  @map("reachable")
+  lastCheckAt DateTime? @map("last_check_at")
+  lastError   String?   @map("last_error") @db.VarChar(200)
+  lastPrintAt DateTime? @map("last_print_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
 
-  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  store Store      @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  jobs  PrintJob[]
 
   @@unique([storeId, name])
   @@unique([storeId, host, port])
   @@map("printers")
+}
+
+/// The LOK Print app on a store PC. It collects the store's print jobs and sends them to the printers by IP.
+/// It signs in with its own key (only the hash is kept), never with a staff password.
+model PrintAgent {
+  id         String    @id @default(uuid()) @db.Uuid
+  storeId    String    @map("store_id") @db.Uuid
+  /// The PC's name, e.g. COUNTER-PC
+  name       String    @db.VarChar(80)
+  keyHash    String    @unique @map("key_hash") @db.VarChar(64)
+  version    String?   @db.VarChar(30)
+  os         String?   @db.VarChar(60)
+  lastSeenAt DateTime? @map("last_seen_at")
+  lastIp     String?   @map("last_ip") @db.VarChar(64)
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId])
+  @@map("print_agents")
+}
+
+/// A 6-digit code (15 minutes, one use) typed into the print app to link it to a store
+model PrintPairCode {
+  code      String    @id @db.VarChar(6)
+  storeId   String    @map("store_id") @db.Uuid
+  createdBy String?   @map("created_by") @db.Uuid
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@map("print_pair_codes")
+}
+
+enum PrintJobKind {
+  RECEIPT
+  CASHIER_COPY
+  KITCHEN
+  REPORT
+  TEST
+}
+
+enum PrintJobStatus {
+  QUEUED // waiting for the print app
+  SENT // the print app has it
+  PRINTED
+  FAILED
+}
+
+/// One slip for one printer. The slip is a black-and-white picture (PNG) drawn by the POS, so Khmer and logos
+/// print the same on every printer; a test page has no picture (the print app writes it).
+model PrintJob {
+  id         String         @id @default(uuid()) @db.Uuid
+  storeId    String         @map("store_id") @db.Uuid
+  printerId  String         @map("printer_id") @db.Uuid
+  kind       PrintJobKind
+  status     PrintJobStatus @default(QUEUED)
+  /// Set by the POS so a slip sent twice prints once
+  clientKey  String?        @unique @map("client_key") @db.VarChar(80)
+  image      Bytes?
+  title      String?        @db.VarChar(120)
+  copies     Int            @default(1)
+  openDrawer Boolean        @default(false) @map("open_drawer")
+  attempts   Int            @default(0)
+  error      String?        @db.VarChar(200)
+  createdBy  String?        @map("created_by") @db.Uuid
+  createdAt  DateTime       @default(now()) @map("created_at")
+  sentAt     DateTime?      @map("sent_at")
+  doneAt     DateTime?      @map("done_at")
+
+  store   Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  printer Printer @relation(fields: [printerId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, status, createdAt])
+  @@index([createdAt])
+  @@map("print_jobs")
 }
