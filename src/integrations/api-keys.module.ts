@@ -29,6 +29,7 @@ export const API_SCOPES = [
   'wallet:write',
   'promotions:read',
   'promotions:write',
+  'brown:orders',
   '*',
 ] as const;
 

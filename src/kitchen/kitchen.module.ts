@@ -7,6 +7,8 @@ import { IsEnum } from 'class-validator';
 import { CurrentPrincipal, Public } from '../common/decorators';
 import { assertStoreAccess, Principal } from '../common/principal';
 import { PrismaService } from '../prisma/prisma.service';
+import { brownStatusEvent } from '../brown/brown-orders';
+import { WebhooksService } from '../webhooks/webhooks.service';
 
 export class KitchenStatusDto {
   @IsEnum(KitchenStatus)
@@ -34,7 +36,7 @@ const orderSelect = {
 
 @Injectable()
 export class KitchenService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly webhooks: WebhooksService) {}
 
   /** Open orders (new, preparing, ready) plus orders completed in the last 30 minutes (to recall). */
   async orders(p: Principal, storeId: string) {
@@ -58,7 +60,7 @@ export class KitchenService {
     assertStoreAccess(p, sale.storeId);
     if (!NEXT[sale.kitchenStatus].includes(status)) throw new BadRequestException(`Cannot move an order from ${sale.kitchenStatus} to ${status}`);
     const now = new Date();
-    return this.prisma.sale.update({
+    const row = await this.prisma.sale.update({
       where: { id: saleId },
       data: {
         kitchenStatus: status,
@@ -68,6 +70,10 @@ export class KitchenService {
       },
       select: orderSelect,
     });
+    // BROWN App orders: tell BROWN (order.status webhook), so the app shows "preparing", "ready"...
+    const ev = await brownStatusEvent(this.prisma, saleId).catch(() => null);
+    if (ev) await this.webhooks.emit('order.status', ev);
+    return row;
   }
 
   /** Public pickup board (TV in the café): queue numbers only, no personal data. */

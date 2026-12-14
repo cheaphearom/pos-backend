@@ -76,7 +76,7 @@ export class SalesService {
    * @param opts.walletVerified the wallet owner already proved who they are (member app login),
    *        so the card PIN is not asked again.
    */
-  async create(p: Principal, dto: CreateSaleDto, opts: { walletVerified?: boolean } = {}) {
+  async create(p: Principal, dto: CreateSaleDto, opts: { walletVerified?: boolean; appOrder?: boolean } = {}) {
     const start = Date.now();
     const methods = [...new Set((dto.payments ?? []).map((x) => x.method))].join(',');
     try {
@@ -98,7 +98,7 @@ export class SalesService {
     }
   }
 
-  private async createSale(p: Principal, dto: CreateSaleDto, opts: { walletVerified?: boolean } = {}) {
+  private async createSale(p: Principal, dto: CreateSaleDto, opts: { walletVerified?: boolean; appOrder?: boolean } = {}) {
     assertStoreAccess(p, dto.storeId);
 
     if (dto.clientRef) {
@@ -139,7 +139,7 @@ export class SalesService {
     if (!partner && dto.payments.some((x) => x.method === 'DELIVERY_PARTNER')) throw new BadRequestException('"Paid by partner" is only for delivery partner orders');
 
     // the sale type sets the price: dine-in, take-away or app (online order); a partner order uses the partner's prices
-    const saleType = saleTypeOf({ partner: !!partner, online: !!dto.onlineOrderId, orderType: dto.orderType ?? (store.hasKitchen ? 'TAKEAWAY' : 'RETAIL') });
+    const saleType = saleTypeOf({ partner: !!partner, online: !!dto.onlineOrderId || !!opts.appOrder, orderType: dto.orderType ?? (store.hasKitchen ? 'TAKEAWAY' : 'RETAIL') });
     const { lines, usage, coupon, priced } = await this.buildPricing({ ...dto, partnerId: partner?.id }, store, offlineAt, { saleType });
 
     // Cashier controls: a manual discount above the store's limit needs a manager PIN (promotions,
