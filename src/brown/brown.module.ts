@@ -8,6 +8,8 @@ import { CurrentPrincipal, Permission, Roles } from '../common/decorators';
 import { Principal } from '../common/principal';
 import { BrownSyncAllDto, BrownSyncDto } from './brown.dto';
 import { BrownService } from './brown.service';
+import { BrownOrdersController, BrownOrdersService } from './brown-orders';
+import { SalesModule } from '../sales/sales.module';
 
 @ApiTags('Stores')
 @ApiBearerAuth()
@@ -63,5 +65,5 @@ export class BrownController {
   }
 }
 
-@Module({ controllers: [BrownController], providers: [BrownService] })
+@Module({ imports: [SalesModule], controllers: [BrownController, BrownOrdersController], providers: [BrownService, BrownOrdersService] })
 export class BrownModule {}

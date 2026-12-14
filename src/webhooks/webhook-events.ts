@@ -11,6 +11,7 @@ export const WEBHOOK_EVENTS = [
   'customer.created',
   'purchase_order.received',
   'wallet.topup',
+  'order.status',
 ] as const;
 
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];

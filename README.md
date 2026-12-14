@@ -124,6 +124,7 @@ npm run test:store-groups
 npm run test:zones
 npm run test:printers
 npm run test:print-app
+npm run test:brown-orders
 ```
 
 ```bash
@@ -431,7 +432,8 @@ The API calculates the expected cash (opening + cash sales − change − cash r
 2. The other system sends it in the header: `X-API-Key: pos_...`
 
 Scopes: `stores:read`, `products:read`, `products:write`, `inventory:read`, `inventory:write`,
-`customers:read`, `customers:write`, `sales:read`, `sales:write`, `sales:refund`, `reports:read`, `*`.
+`customers:read`, `customers:write`, `sales:read`, `sales:write`, `sales:refund`, `reports:read`, `purchasing:read`,
+`purchasing:write`, `wallet:read`, `wallet:write`, `promotions:read`, `promotions:write`, `brown:orders`, `*`.
 A key limited to one store cannot touch other stores.
 
 Useful endpoints for integrations:
@@ -444,10 +446,58 @@ Useful endpoints for integrations:
 | Push online orders | `POST /sales` with `channel: "ONLINE"` and a `clientRef` |
 | Export sales to accounting | `GET /sales?from=&to=&storeId=` and `GET /reports/sales-summary` |
 
+### BROWN App orders
+
+BROWN's server sends each **paid** BROWN App order to the POS. The order becomes a sale in its store at the store's
+**App prices** (sale type `APP`), goes to the barista / kitchen screen (and its printers), deducts stock, earns points
+for a member with the same phone, and counts in reports with channel `BROWN`.
+
+1. A super admin creates an API key with the scope `brown:orders` (Administration → Integrations). Optionally limit
+   it to one store. BROWN sends it as `X-API-Key: pos_...`.
+2. Each store's **BROWN outlet id** (idoutlet) is set in Stores, the same field the menu sync uses.
+3. Items are found by their **BROWN item id** (the product SKU written by the menu sync), options by name.
+
+`POST /api/v1/brown/orders`
+
+```json
+{
+  "orderNo": "B2412140001",
+  "outletId": "820161780837506397",
+  "serviceType": "pickup",
+  "items": [
+    { "sku": "1001", "quantity": 2, "size": "L", "options": ["Less Sweet-50%", "Extra Caramel Syrup"], "note": "hot" }
+  ],
+  "total": 7.26,
+  "customer": { "name": "Dara", "phone": "012345678" },
+  "paymentMethod": "ABA", "paymentRef": "TX123",
+  "pickupTime": "09:30", "note": "No straw"
+}
+```
+
+- `serviceType`: `pickup`, `delivery` or `dine_in`. `storeCode` (e.g. `PP01`) can be sent instead of `outletId`.
+- `options`: option and add-on names as on the BROWN menu; `"Group: Option"` picks one group. An option the POS does
+  not know is kept as a note on the line and listed in `warnings`.
+- `total`: what the customer paid. The sale records the POS App price; when they differ the order is still taken,
+  `priceMatches` is `false` and the sale note says the app total (sync the BROWN menu to fix prices).
+- Answer `200`: `{ orderNo, saleId, receiptNo, queueNo, status, total, priceMatches, appTotal, member, warnings, repeated }`.
+  Sending the same `orderNo` again returns the same sale with `repeated: true`, so BROWN can retry safely.
+- `422` when the order cannot be made: unknown outlet or item id, an item no longer sold, or a required choice
+  missing. The message says which. `403` for a key without `brown:orders`.
+
+**Status back to BROWN**
+
+- `GET /api/v1/brown/orders/{orderNo}`: `status` is `received`, `preparing`, `ready`, `collected`, `cancelled` or
+  `refunded`, with `queueNo`, `receiptNo`, `readyAt` and `collectedAt`.
+- Webhook event **`order.status`** (register BROWN's URL for it): sent when the order arrives and each time the
+  barista screen moves it. `data`: `{ orderNo, saleId, receiptNo, queueNo, status, kitchenStatus, store: { code, outletId }, readyAt, collectedAt }`.
+- Cancelling or refunding a BROWN order is done by staff from Sales (refund); BROWN then sees `refunded`.
+
+Test: `npm run test:brown-orders`.
+
 ### Webhooks
 
 Register a URL with `POST /api/v1/webhooks` to receive events:
-`sale.created`, `sale.refunded`, `stock.low`, `stock.adjusted`, `transfer.created`, `transfer.received`, `customer.created` (or `*`).
+`sale.created`, `sale.refunded`, `stock.low`, `stock.adjusted`, `transfer.created`, `transfer.received`, `customer.created`, `purchase_order.received`, `wallet.topup`, `order.status` (BROWN App orders) (or `*`).
 
 Deliveries run in the background via Redis and retry up to 6 times with exponential backoff.
 Each request is signed so the receiver can verify it:

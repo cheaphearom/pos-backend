@@ -28,7 +28,8 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
-    "db:reset": "prisma migrate reset --force"
+    "db:reset": "prisma migrate reset --force",
+    "test:brown-orders": "node test/brown-orders.mjs"
   },
   "prisma": {
     "seed": "ts-node --transpile-only prisma/seed.ts"
