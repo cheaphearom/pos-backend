@@ -122,6 +122,7 @@ npm run test:store-groups
 
 ```bash
 npm run test:zones
+npm run test:printers
 ```
 
 ```bash
@@ -200,6 +201,19 @@ Each store is in one zone or none.
   "stores" permission.
 - `PATCH /users/{id}` and `POST /users` take `zones` (store managers only). `GET /stores` gives each store's `zone`,
   and `GET /auth/me` and the users list give a manager's `zones`.
+
+## Printers (network, by IP)
+
+- Each store can list its **network printers** (`printers` table): name, IP address or host name, port (default
+  **9100**, raw ESC/POS), paper **58 or 80 mm**, copies (1-3), on/off and a note.
+- A printer prints **receipts** (customer receipt and cashier copy), **kitchen tickets**, or both. Kitchen printers can
+  be limited to some of the store's **kitchen stations** (`stationIds`); none = every kitchen ticket. Only a receipt
+  printer can **open the cash drawer** after a cash sale.
+- A store's printers must have different names and different IP + port; the same IP may be used in another store.
+- `GET /printers?storeId=` for everyone with access to the store (the till needs the list); `POST`, `PATCH /printers/:id`
+  and `DELETE /printers/:id` for store managers (their stores), admins and super admins. Changes are in the audit log.
+- The browser cannot open a printer's IP, so these printers are used by the store's print app (next step). Until then
+  the POS prints through the browser. Test: `npm run test:printers`.
 
 ## Generate users (one click)
 
