@@ -23,6 +23,8 @@ export const config = {
   loyaltyPointValue: num(process.env.LOYALTY_POINT_VALUE, 0.01),
   allowNegativeStock: process.env.ALLOW_NEGATIVE_STOCK === 'true',
   rateLimitPerMinute: num(process.env.RATE_LIMIT_PER_MINUTE, 300),
+  /** Per-minute limit for the BROWN App endpoints (/brown/*), per API key and endpoint: BROWN sends every outlet's traffic with one key */
+  brownRateLimitPerMinute: num(process.env.BROWN_RATE_LIMIT_PER_MINUTE, 3000),
   /** First digits of generated wallet card numbers */
   walletCardPrefix: process.env.WALLET_CARD_PREFIX ?? '8899',
 };

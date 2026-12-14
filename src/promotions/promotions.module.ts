@@ -11,7 +11,7 @@ import { PageQueryDto, pageArgs, toPage } from '../common/pagination';
 import { assertStoreAccess, Principal } from '../common/principal';
 import { AuditService } from '../audit/audit.module';
 import { PrismaService } from '../prisma/prisma.service';
-import { PromoRule } from './engine';
+import { PromoRule, promosFor } from './engine';
 
 export class CreatePromotionDto {
   /** Shown on receipts, e.g. "Happy hour drinks" */
@@ -71,6 +71,14 @@ export class CreatePromotionDto {
 
   @IsOptional() @IsBoolean()
   isActive?: boolean;
+
+  /** Sold on the POS tills (and the store's own online orders) */
+  @IsOptional() @IsBoolean()
+  onTill?: boolean;
+
+  /** Sold on BROWN App checkouts and orders */
+  @IsOptional() @IsBoolean()
+  onBrown?: boolean;
 }
 
 export class UpdatePromotionDto extends PartialType(CreatePromotionDto) {}
@@ -86,7 +94,7 @@ export function toRule(p: Prisma.PromotionGetPayload<object>): PromoRule {
     id: p.id, name: p.name, type: p.type, value: p.value.toString(), buyQty: p.buyQty, getQty: p.getQty,
     allProducts: p.allProducts, productIds: p.productIds ?? [], categoryIds: p.categoryIds ?? [], storeIds: p.storeIds ?? [],
     startsAt: p.startsAt, endsAt: p.endsAt, daysOfWeek: p.daysOfWeek ?? [], startMinute: p.startMinute, endMinute: p.endMinute,
-    priority: p.priority, isActive: p.isActive,
+    priority: p.priority, isActive: p.isActive, onTill: p.onTill, onBrown: p.onBrown,
   };
 }
 
@@ -191,6 +199,7 @@ export class PromotionsService {
   }
 
   private validate(dto: CreatePromotionDto) {
+    if (dto.onTill === false && dto.onBrown !== true) throw new BadRequestException('Choose where it is sold: POS tills, BROWN App or both');
     if (dto.type === 'BUY_X_GET_Y' && (!dto.buyQty || !dto.getQty)) throw new BadRequestException('Buy X get Y needs buyQty and getQty');
     if (dto.type !== 'BUY_X_GET_Y' && !dto.value) throw new BadRequestException('Enter the discount value');
     if (dto.type === 'PERCENT_OFF' && (dto.value ?? 0) > 100) throw new BadRequestException('Percent must be 100 or less');
@@ -213,7 +222,7 @@ export class PromotionsController {
   @Get('active')
   async active(@CurrentPrincipal() p: Principal, @Query('storeId', ParseUUIDPipe) storeId: string) {
     assertStoreAccess(p, storeId);
-    return { timeZone: REPORT_TIMEZONE, serverTime: new Date().toISOString(), promotions: await this.promotions.forStore(storeId) };
+    return { timeZone: REPORT_TIMEZONE, serverTime: new Date().toISOString(), promotions: promosFor(await this.promotions.forStore(storeId), 'TILL') };
   }
 
   @Roles(Role.STORE_MANAGER)
@@ -256,7 +265,7 @@ export class PromotionsController {
 function promoSnapshot(p: Prisma.PromotionGetPayload<object>) {
   const r = p as unknown as Record<string, unknown>;
   const plain = (v: unknown) => (v instanceof Date ? v.toISOString() : v !== null && typeof v === 'object' && 'toFixed' in (v as object) ? Number(v) : v);
-  const keys = ['name', 'description', 'type', 'value', 'buyQty', 'getQty', 'isActive', 'allProducts', 'productIds', 'categoryIds', 'storeIds', 'startsAt', 'endsAt', 'daysOfWeek', 'startMinute', 'endMinute', 'priority'];
+  const keys = ['name', 'description', 'type', 'value', 'buyQty', 'getQty', 'isActive', 'allProducts', 'productIds', 'categoryIds', 'storeIds', 'startsAt', 'endsAt', 'daysOfWeek', 'startMinute', 'endMinute', 'priority', 'onTill', 'onBrown'];
   return Object.fromEntries(keys.filter((k) => k in r).map((k) => [k, plain(r[k])]));
 }
 
