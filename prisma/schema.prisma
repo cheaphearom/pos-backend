@@ -140,6 +140,7 @@ model Store {
   transfersIn       StockTransfer[]   @relation("TransferTo")
   displaySlides     DisplaySlide[]
   tills             Till[]
+  printers          Printer[]
   priceChanges      PriceChange[]
   apiKeys           ApiKey[]
   purchaseOrders    PurchaseOrder[]
@@ -1772,4 +1773,37 @@ model ReportSend {
 
   @@id([kind, day])
   @@map("report_sends")
+}
+
+/// A network receipt or kitchen printer in a store, reached by IP (raw ESC/POS on port 9100). The store's
+/// print app sends receipts and kitchen tickets to it; the browser cannot reach a printer's IP by itself.
+model Printer {
+  id         String   @id @default(uuid()) @db.Uuid
+  storeId    String   @map("store_id") @db.Uuid
+  name       String   @db.VarChar(60)
+  /// IP address (e.g. 192.168.1.50) or a host name on the store's network
+  host       String   @db.VarChar(253)
+  port       Int      @default(9100)
+  /// Paper width in mm: 58 or 80
+  paperWidth Int      @default(80) @map("paper_width")
+  /// Prints customer receipts and cashier copies
+  receipts   Boolean  @default(true)
+  /// Prints kitchen tickets
+  kitchen    Boolean  @default(false)
+  /// Kitchen stations it prints for (ids from stores.kitchen_stations). Empty = every kitchen ticket
+  stationIds String[] @default([]) @map("station_ids")
+  /// Opens the cash drawer plugged into it after a cash sale
+  openDrawer Boolean  @default(false) @map("open_drawer")
+  /// How many copies of each slip (1-3)
+  copies     Int      @default(1)
+  isActive   Boolean  @default(true) @map("is_active")
+  note       String?  @db.VarChar(200)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, name])
+  @@unique([storeId, host, port])
+  @@map("printers")
 }

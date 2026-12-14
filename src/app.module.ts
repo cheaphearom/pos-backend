@@ -48,6 +48,7 @@ import { PartnersModule } from './partners/partners.module';
 import { SaleTypePricesModule } from './prices/sale-type-prices.module';
 import { StoreGroupsModule } from './store-groups/store-groups.module';
 import { ZonesModule } from './zones/zones.module';
+import { PrintersModule } from './printers/printers.module';
 import { UsersModule } from './users/users.module';
 import { WebhooksModule } from './webhooks/webhooks.module';
 
@@ -64,6 +65,7 @@ import { WebhooksModule } from './webhooks/webhooks.module';
     StoresModule,
     StoreGroupsModule,
     ZonesModule,
+    PrintersModule,
     PartnersModule,
     SaleTypePricesModule,
     BrownModule,
