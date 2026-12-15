@@ -30,7 +30,8 @@
     "db:seed": "prisma db seed",
     "db:reset": "prisma migrate reset --force",
     "test:brown-orders": "node test/brown-orders.mjs",
-    "test:member-types": "node test/member-types.mjs"
+    "test:member-types": "node test/member-types.mjs",
+    "test:brown-stores": "node test/brown-stores.mjs"
   },
   "prisma": {
     "seed": "ts-node --transpile-only prisma/seed.ts"

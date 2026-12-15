@@ -224,7 +224,7 @@ export class BrownService {
 
   /** The address used when the Sync dialog leaves API URL empty. */
   settings() {
-    return { menuUrl: brownConfig.menuUrl };
+    return { menuUrl: brownConfig.menuUrl, storesUrl: brownConfig.storesUrl };
   }
 
   /**
@@ -299,7 +299,7 @@ export class BrownService {
    * The API URL comes from an admin, but the POS server sends the request, so it must not point at the
    * POS itself or its own containers (database, Redis...). Office addresses such as 192.168.x.x are allowed.
    */
-  private checkUrl(raw: string): URL {
+  checkUrl(raw: string): URL {
     let url: URL;
     try {
       url = new URL(raw);
