@@ -32,7 +32,8 @@
     "test:brown-orders": "node test/brown-orders.mjs",
     "test:member-types": "node test/member-types.mjs",
     "test:brown-stores": "node test/brown-stores.mjs",
-    "test:item-points": "node test/item-points.mjs"
+    "test:item-points": "node test/item-points.mjs",
+    "test:brown-members": "node test/brown-members.mjs"
   },
   "prisma": {
     "seed": "ts-node --transpile-only prisma/seed.ts"

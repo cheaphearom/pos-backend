@@ -50,6 +50,10 @@ export class BrownOrderItemDto {
 }
 
 export class BrownCustomerDto {
+  /** BROWN member id (as sent to PUT /brown/members/:memberId). Found first; phone is used when it is not given or not known. */
+  @IsOptional() @Matches(/^[A-Za-z0-9_-]{1,40}$/, { message: 'customer.memberId: letters, digits, _ or -, up to 40' })
+  memberId?: string;
+
   @IsOptional() @IsString() @MaxLength(80)
   name?: string;
 
@@ -234,14 +238,16 @@ export class BrownOrdersService {
 
   /** Prices a BROWN cart for the app's checkout. Nothing is saved. */
   /**
-   * The member (by phone) and the member type for pricing: the type BROWN sends wins over the member's own type.
+   * The member (by BROWN member id, else phone) and the member type for pricing: the type BROWN sends wins over the member's own type.
    * An unknown or switched-off type code is ignored with a warning.
    */
   private async customerOf(dto: { customer?: BrownCustomerDto }, warnings: string[]) {
     const phone = normalizePhone(dto.customer?.phone);
-    const member = phone
-      ? await this.prisma.customer.findUnique({ where: { phone }, select: { id: true, isActive: true, typeId: true, type: { select: { code: true, isActive: true } } } })
-      : null;
+    const sel = { id: true, isActive: true, typeId: true, type: { select: { code: true, isActive: true } } } as const;
+    const memberId = dto.customer?.memberId;
+    const member =
+      (memberId ? await this.prisma.customer.findUnique({ where: { brownMemberId: memberId }, select: sel }) : null) ??
+      (phone ? await this.prisma.customer.findUnique({ where: { phone }, select: sel }) : null);
     const active = member?.isActive ? member : null;
     let typeId: string | null = active?.type?.isActive ? active.typeId : null;
     let typeCode: string | null = typeId ? active!.type!.code : null;

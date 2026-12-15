@@ -615,6 +615,55 @@ apply to quotes and orders from BROWN; promotions made before this setting are t
 
 Test: `npm run test:brown-orders`.
 
+### BROWN App members and the member QR
+
+The POS owns points, wallet money and member types. BROWN keeps the POS member list up to date and reads balances
+from it, so the app and the till show the same numbers. Same API key (`brown:orders`) and rate limit as the orders.
+
+**`PUT /api/v1/brown/members/:memberId`** when a member signs up or changes their profile. `memberId` is BROWN's
+member id (letters, digits, `_` or `-`, up to 40).
+
+```json
+{ "name": "Sokha", "phone": "012 345 678", "email": "sokha@example.com", "type": "STAFF" }
+```
+
+- Finds the member by BROWN member id; else **links** the POS member with the same phone (they keep their points and
+  wallet); else creates one. The reply says `created`, `linked` or `updated`, with the member as below.
+- `type` is a member type code set up in the POS (unknown: 400). `null` removes the type; leave it out to keep it.
+- A phone that already belongs to another BROWN member: 409.
+
+**`GET /api/v1/brown/members/:memberId`** for the app: points, what they are worth, wallet money and type.
+
+```json
+{ "memberId": "B123", "code": "M2783220836", "name": "Sokha", "phone": "012345678", "points": 120,
+  "pointsValue": 1.2, "walletBalance": 15.5, "wallets": [{ "last4": "4821", "balance": 15.5 }],
+  "type": { "code": "STAFF", "name": "Staff" } }
+```
+
+Checkout quotes and orders can send `customer.memberId` instead of (or with) `customer.phone`; the member id is
+tried first.
+
+**Member QR at the till.** The BROWN app shows a signed code that it makes on the phone and changes every minute:
+
+```
+BRN1.<memberId>.<expiry>.<signature>
+expiry     Unix time in seconds, e.g. now + 60
+memberKey  HMAC-SHA256( BROWN_QR_SECRET, "member:<memberId>" )   (32 bytes; BROWN's server gives it to the app at sign-in)
+signature  base64url( HMAC-SHA256( memberKey, "BRN1.<memberId>.<expiry>" ) )   (43 characters, no padding)
+```
+
+The shared secret stays on BROWN's server and the POS server. A phone only holds its own member's key, so someone
+who unpacks the app can sign codes for their own member, not for anyone else.
+
+The cashier scans it in the POS search box. The POS checks the signature and expiry, then puts the member on the
+sale and shows their points, wallet money and type. Refused: a wrong signature ("not genuine"), more than 30 seconds
+past its expiry ("expired"), an expiry more than `BROWN_QR_MAX_LIFE_SEC` (default 300) ahead, or a member BROWN has
+not sent yet. Scanning needs a connection, like wallet cards and vouchers.
+
+`BROWN_QR_SECRET` is shared with BROWN's developers only (at least 32 random characters: `openssl rand -hex 32`),
+set in `deploy/.env`, and never put in the app. While it is empty, BROWN QR codes are refused.
+Changing it makes every app's codes fail until BROWN's server hands out new member keys. `test/brown-members.mjs` shows how to sign.
+
 ### Webhooks
 
 Register a URL with `POST /api/v1/webhooks` to receive events:

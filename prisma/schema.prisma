@@ -637,6 +637,8 @@ model Customer {
   appTokenVersion Int       @default(0) @map("app_token_version")
   /// Member type, e.g. STAFF: limits which promotions, coupons and gift vouchers the member gets
   typeId          String?   @map("type_id") @db.Uuid
+  /// BROWN App member id: the member QR in the BROWN app and the BROWN member API find the member by it
+  brownMemberId   String?   @unique @map("brown_member_id") @db.VarChar(40)
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
