@@ -30,6 +30,13 @@ async function bootstrap() {
   // Customer display pictures are uploaded as the raw file (POST /display-slides), at most 5 MB.
   app.useBodyParser('raw', { type: ['image/jpeg', 'image/png', 'image/webp'], limit: '5mb' });
   app.setGlobalPrefix('api/v1', { exclude: ['health'] });
+  // brown-api: the same API, answering only the BROWN App calls (the Go brown-engine passes them here)
+  if (config.appRole === 'brown-api') {
+    app.use((req: { path: string }, res: { status: (n: number) => { json: (b: unknown) => void } }, next: () => void) => {
+      if (req.path === '/health' || req.path.startsWith('/api/v1/brown/')) return next();
+      res.status(404).json({ statusCode: 404, message: 'brown-api only answers /api/v1/brown/*', error: 'Not Found' });
+    });
+  }
   app.use(accessLog); // one event=http_request line per request, X-Request-Id
   app.use(helmet());
   app.enableCors({ origin: config.corsOrigins.includes('*') ? true : config.corsOrigins });
@@ -56,7 +63,7 @@ async function bootstrap() {
   });
 
   await app.listen(config.port);
-  Logger.log(`API running on http://localhost:${config.port}/api/v1  |  Docs: http://localhost:${config.port}/docs`, 'Bootstrap');
+  Logger.log(`${config.appRole === 'brown-api' ? 'brown-api (BROWN App calls only)' : 'API'} running on http://localhost:${config.port}/api/v1  |  Docs: http://localhost:${config.port}/docs`, 'Bootstrap');
 }
 
 bootstrap();

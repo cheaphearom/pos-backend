@@ -13,7 +13,7 @@ import { RotatingFile } from './rotating-file';
  *    "message":"HTTP request event=http_request method=POST path=/api/v1/sales status=201 durationMs=42",
  *    "event":"http_request","method":"POST","path":"/api/v1/sales","status":201,"durationMs":42,"traceId":"…"}
  *
- * Lines go to stdout and to ${LOG_DIR:-./logs}/pos-api.log (rotated daily and by size).
+ * Lines go to stdout and to ${LOG_DIR:-./logs}/${LOG_NAME:-pos-api}.log (rotated daily and by size).
  */
 
 export type Level = 'debug' | 'info' | 'warn' | 'error';
@@ -99,7 +99,7 @@ function buildRoot(): Root {
   let file: RotatingFile | null = null;
   if (toFile) {
     try {
-      file = new RotatingFile(dir, 'pos-api', {
+      file = new RotatingFile(dir, process.env.LOG_NAME || 'pos-api', {
         maxBytes: Number(process.env.LOG_MAX_MB || 100) * 1024 * 1024,
         maxFiles: Number(process.env.LOG_MAX_FILES || 14),
       });

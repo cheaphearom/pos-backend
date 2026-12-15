@@ -7,6 +7,7 @@
  * so it can never run twice.
  */
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { config } from '../config';
 import { Prisma } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { IsDateString } from 'class-validator';
@@ -58,7 +59,7 @@ export class PriceScheduleService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
-    if (process.env.NODE_ENV === 'test') return;
+    if (process.env.NODE_ENV === 'test' || !config.backgroundJobs) return;
     setTimeout(() => this.tick(), 5_000).unref();
     this.timer = setInterval(() => this.tick(), EVERY_MS);
     this.timer.unref();

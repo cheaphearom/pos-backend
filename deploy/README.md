@@ -12,6 +12,8 @@ The web app is the separate **pos-frontend** project on Cloudflare Workers; set 
 | Container | What it does |
 |---|---|
 | `api` | NestJS API. On start: database migrations, then the first admin (empty database only) |
+| `brown-engine` | Go front door for BROWN App calls (`/api/v1/brown/*`), built from the brown-engine repo. See "BROWN App calls" below |
+| `brown-api` | The same API image as `api`, answering only BROWN App calls passed on by `brown-engine` |
 | `postgres`, `redis` | Data and background jobs. Not reachable from outside |
 | `cloudflared` | Cloudflare Tunnel (turned on with `COMPOSE_PROFILES=tunnel`) |
 | `backup` | `pg_dump` every night into `deploy/backups`, kept 14 days |
@@ -125,6 +127,58 @@ cd ~/pos-backend/deploy && docker compose up -d --build
 `TRUST_PROXY=2` (the tunnel and nginx) keeps the customer's address for login limits and the audit log.
 
 **Updating the web app:** `cd ~/pos-frontend && git pull`, then `cd ~/pos-backend/deploy && docker compose up -d --build`.
+
+## BROWN App calls: brown-engine and brown-api
+
+```
+ BROWN server ──► tunnel ──► brown-engine (Go) ──► brown-api (POS API copy) ──► postgres
+                               │  key, limit,          └─ if brown-api is down: api
+                               └─ member balances and order status straight from postgres
+```
+
+- **brown-engine** (Go, [cheaphearom/brown-engine](https://github.com/cheaphearom/brown-engine)): checks the API key
+  and the per-minute limit, answers member balances and order status from the database (about 13 times faster than
+  the POS API), and passes quotes, orders, status changes and member updates on. It never prices anything.
+- **brown-api**: the same image as `api`, answering only `/api/v1/brown/*` (anything else: 404). Prices, promotions,
+  coupons, member types and points come from the same code as the tills, so the app and the till always agree. It
+  has its own small database pool (`BROWN_DB_CONNECTIONS`, default 5), runs no migrations and no timed jobs
+  (`BACKGROUND_JOBS=false`), and logs to `deploy/logs/brown-api.log`. A rush of BROWN orders cannot slow the tills.
+
+**First time**
+
+1. Clone brown-engine next to pos-backend:
+
+```bash
+cd ~ && git clone https://github.com/cheaphearom/brown-engine.git
+```
+
+2. Build and start (brown-engine is built from `~/brown-engine`; `BROWN_ENGINE_DIR` in `deploy/.env` changes it):
+
+```bash
+cd ~/pos-backend/deploy && docker compose up -d --build
+```
+
+3. Check on the server: `curl http://127.0.0.1:8080/health` (`BROWN_ENGINE_PORT` changes the port).
+
+**Send BROWN calls to it**
+
+- *Web app on this server* (`docker-compose.web.yml`): nothing to do. nginx sends `/api/v1/brown/` to
+  `brown-engine`, and falls back to `api` while `brown-engine` is not running.
+- *Tunnel straight to `api`*: in Cloudflare (Zero Trust → Networks → Tunnels → your tunnel → Public Hostname) add a
+  hostname **above** the existing one: the same subdomain and domain, **Path `^/api/v1/brown/`**, service
+  `http://brown-engine:8080`. Cloudflare uses the first rule that matches, so the BROWN rule must come first.
+  BROWN keeps the same address. If you stop `brown-engine`, delete or move that rule, or BROWN calls fail.
+
+Without either, the BROWN containers sit idle and `api` answers BROWN as before.
+
+**Notes**
+
+- If `brown-api` is down, `brown-engine` sends the call to `api` instead (only when nothing was sent, so an order is
+  never made twice).
+- A key revoked in Integrations stops working in `brown-engine` within 30 seconds.
+- Kitchen print slips from BROWN orders reach the store's LOK Print within about 5 seconds.
+- `LOYALTY_POINT_VALUE` is read by both; set it in `deploy/.env` only (not per container).
+- **Updating:** `cd ~/brown-engine && git pull`, then `cd ~/pos-backend/deploy && docker compose up -d --build`.
 
 ## Logs, Loki and the ML anomaly detector (optional)
 

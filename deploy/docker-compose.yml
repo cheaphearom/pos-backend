@@ -1,4 +1,4 @@
-# Production: database, cache, API, Cloudflare Tunnel and nightly backups.
+# Production: database, cache, API (plus brown-engine and brown-api for BROWN App calls), Cloudflare Tunnel and nightly backups.
 # The web app is hosted separately (pos-frontend on Cloudflare Workers) and calls this API.
 #   cd deploy && cp .env.example .env   (fill it in)
 #   docker compose up -d --build
@@ -36,6 +36,7 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+    image: pos-api:local
     restart: unless-stopped
     env_file: .env
     environment:
@@ -61,6 +62,58 @@ services:
     # Only reachable from this computer (for checking); the public way in is the tunnel.
     ports:
       - "127.0.0.1:${API_PORT:-3000}:3000"
+
+  # BROWN App calls: brown-engine (Go, github.com/cheaphearom/brown-engine, cloned next to pos-backend) checks the
+  # API key and the limit, answers member balances and order status from the database, and passes quotes and
+  # orders to brown-api. brown-api is the same API image as api, answering only /api/v1/brown/*, so prices,
+  # promotions and points come from one code base and a rush of BROWN orders cannot slow the tills.
+  # The Cloudflare Tunnel sends /api/v1/brown/* to brown-engine (see deploy/README.md, "BROWN App calls").
+  brown-engine:
+    build:
+      context: ${BROWN_ENGINE_DIR:-../../brown-engine}
+    restart: unless-stopped
+    environment:
+      PORT: 8080
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pos}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pos}
+      DB_MAX_CONNS: ${BROWN_ENGINE_DB_CONNECTIONS:-5}
+      POS_API_URL: http://brown-api:3000
+      POS_API_FALLBACK_URL: http://api:3000
+      BROWN_RATE_LIMIT_PER_MINUTE: ${BROWN_RATE_LIMIT_PER_MINUTE:-3000}
+      LOYALTY_POINT_VALUE: ${LOYALTY_POINT_VALUE:-0.01}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${BROWN_ENGINE_PORT:-8080}:8080"
+
+  brown-api:
+    image: pos-api:local
+    pull_policy: never
+    restart: unless-stopped
+    # No migrations or first admin here: api does that, and this copy starts after api is healthy.
+    command: ["node", "dist/main.js"]
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      APP_ROLE: brown-api
+      # Scheduled price changes and the daily summary run in api only
+      BACKGROUND_JOBS: "false"
+      CHAOS_ENABLED: "false"
+      # Its own small database pool, so BROWN can never take the connections the tills need
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pos}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pos}?schema=public&connection_limit=${BROWN_DB_CONNECTIONS:-5}&pool_timeout=10
+      REDIS_URL: redis://redis:6379
+      # One more hop than api: brown-engine is in front of it
+      TRUST_PROXY: ${BROWN_API_TRUST_PROXY:-2}
+      LOG_DIR: /app/logs
+      LOG_NAME: brown-api
+      DETECTOR_URL: http://ml-detector:8000
+      DETECTOR_API_KEY: ${DETECTOR_API_KEY:-}
+    volumes:
+      - ./logs:/app/logs
+    depends_on:
+      api:
+        condition: service_healthy
 
   cloudflared:
     image: cloudflare/cloudflared:latest
