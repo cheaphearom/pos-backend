@@ -23,6 +23,10 @@ export class SaleItemDto {
   /** Note for the barista / kitchen */
   @IsOptional() @IsString() @MaxLength(200)
   note?: string;
+
+  /** The member pays for this line with points (its product's redeem points x quantity) */
+  @IsOptional() @IsBoolean()
+  payWithPoints?: boolean;
 }
 
 export class PaymentDto {

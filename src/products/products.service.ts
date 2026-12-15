@@ -8,7 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { PriceHistoryService, PriceMeta } from '../prices/price-history.module';
 import { writePartnerPrices } from '../partners/partner-pricing';
 import { GroupPricingService } from '../store-groups/group-pricing.service';
-import { BulkPriceDto, CreateProductDto, ProductQueryDto, SetSizePricesDto, UpdateProductDto } from './products.dto';
+import { BulkPriceDto, CreateProductDto, ProductQueryDto, SetPointsDto, SetSizePricesDto, UpdateProductDto } from './products.dto';
 
 
 export interface BulkPriceRow {
@@ -257,12 +257,31 @@ export class ProductsService {
     return toPage(rows.map((r) => withStorePrice(r, q.storeId)), total, q);
   }
 
+  /** Replace the product's loyalty points (rows with 0 earn and 0 redeem are dropped). */
+  async setPoints(id: string, dto: SetPointsDto) {
+    const rows = new Map<string, { earn: number; redeem: number }>();
+    for (const x of dto.points) {
+      const size = x.size.trim();
+      if (rows.has(size)) throw new BadRequestException(size ? `Size ${size} is listed twice` : 'The "every size" row is listed twice');
+      if (x.earn || x.redeem) rows.set(size, { earn: x.earn, redeem: x.redeem });
+    }
+    await this.prisma.product.findUniqueOrThrow({ where: { id }, select: { id: true } });
+    await this.prisma.$transaction([
+      this.prisma.productPoints.deleteMany({ where: { productId: id } }),
+      this.prisma.productPoints.createMany({ data: [...rows].map(([size, v]) => ({ productId: id, size, ...v })) }),
+      // tills download the product again
+      this.prisma.product.update({ where: { id }, data: { updatedAt: new Date() } }),
+    ]);
+    return this.prisma.productPoints.findMany({ where: { productId: id }, select: { size: true, earn: true, redeem: true }, orderBy: { size: 'asc' } });
+  }
+
   async get(p: Principal, id: string, storeId?: string) {
     if (storeId) assertStoreAccess(p, storeId);
     const product = await this.prisma.product.findUniqueOrThrow({
       where: { id },
       include: {
         category: { select: { id: true, name: true } },
+        points: { select: { size: true, earn: true, redeem: true }, orderBy: { size: 'asc' } },
         inventory: {
           where: p.storeIds === 'ALL' ? {} : { storeId: { in: p.storeIds } },
           include: { store: { select: { id: true, code: true, name: true } } },
@@ -368,6 +387,8 @@ export class ProductsService {
         trackStock: true, isActive: true, categoryId: true, imageUrl: true, isIngredient: true,
         inventory: { where: { storeId }, select: { quantity: true, priceOverride: true, isListed: true, partnerSoldOut: true } },
         modifierGroups: { orderBy: { sortOrder: 'asc' }, select: { groupId: true } },
+        // loyalty points per size (earn when bought, redeem = pay for it with points)
+        points: { select: { size: true, earn: true, redeem: true } },
         productOptions: { where: { storeId }, select: { optionId: true, priceDelta: true, isDefault: true, option: { select: { groupId: true } } } },
         // delivery partner prices in this store's group
         partnerPrices: { where: { groupId: groupId ?? '00000000-0000-0000-0000-000000000000' }, select: { partnerId: true, price: true } },

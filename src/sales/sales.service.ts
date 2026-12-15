@@ -7,7 +7,8 @@ import { saleTypeOf, saleTypePricesFor } from '../prices/sale-type-pricing';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, Role, SaleType } from '@prisma/client';
 import { ApprovalsService, AuditService } from '../audit/audit.module';
-import { changePoints, pointsForAmount, valueOfPoints } from '../customers/loyalty';
+import { changePoints, valueOfPoints } from '../customers/loyalty';
+import { planPoints, sizeOfLine } from '../customers/item-points';
 import { dateFilter } from '../common/date-range';
 import { pageArgs, toPage } from '../common/pagination';
 import { assertStoreAccess, Principal, storeScope, userIdOf } from '../common/principal';
@@ -153,16 +154,22 @@ export class SalesService {
     const discountNeedsPin = p.kind === 'user' && p.role === Role.CASHIER && manualPercent > discountLimit;
     if (discountNeedsPin && offlineAt) throw new ForbiddenException(`Discounts above ${discountLimit}% need a manager PIN and cannot be given offline`);
 
-    // Loyalty redemption reduces the amount the customer has to pay.
-    let pointsDiscount = ZERO;
-    const redeem = dto.redeemPoints ?? 0;
-    if (redeem && !dto.customerId) throw new BadRequestException('Select a customer to redeem points');
-    if (redeem && partner) throw new BadRequestException(`Points cannot be used on a ${partner.code} order`);
-    if (redeem) {
-      pointsDiscount = valueOfPoints(redeem);
-      if (pointsDiscount.gt(priced.total)) throw new BadRequestException(`Points are worth ${pointsDiscount}, more than the total ${priced.total}`);
-    }
-    const amountDue = priced.total.minus(pointsDiscount);
+    // Loyalty redemption reduces the amount the customer has to pay: points off the bill, and items paid with points.
+    const wholeRedeem = dto.redeemPoints ?? 0;
+    const payItems = dto.items.some((i) => i.payWithPoints);
+    if ((wholeRedeem || payItems) && !dto.customerId) throw new BadRequestException('Select a customer to redeem points');
+    if ((wholeRedeem || payItems) && partner) throw new BadRequestException(`Points cannot be used on a ${partner.code} order`);
+    if (payItems && offlineAt) throw new BadRequestException('Paying with points needs a connection and cannot be done offline');
+    const pointRows = await this.prisma.productPoints.findMany({ where: { productId: { in: [...new Set(lines.map((l) => l.prod.id))] } } });
+    const plan = planPoints(
+      lines.map((l, i) => ({ productId: l.prod.id, name: l.prod.name, size: sizeOfLine(l.modifiers), quantity: Number(l.item.quantity), total: priced.lines[i].total, payWithPoints: !!l.item.payWithPoints })),
+      pointRows,
+      { total: priced.total, wholeSaleValue: valueOfPoints(wholeRedeem) },
+    );
+    const redeem = wholeRedeem + plan.itemRedeem;
+    const pointsDiscount = plan.pointsDiscount;
+    if (pointsDiscount.gt(priced.total)) throw new BadRequestException(`Points are worth ${pointsDiscount}, more than the total ${priced.total}`);
+    const amountDue = plan.amountDue;
 
     // Payments: cash can be more than due (change is given), other methods cannot.
     const paid = dto.payments.reduce((s, x) => s.plus(x.amount), ZERO);
@@ -277,6 +284,7 @@ export class SalesService {
                   netAmount: priced.lines[i].net,
                   taxAmount: priced.lines[i].tax,
                   lineTotal: priced.lines[i].total,
+                  pointsRedeemed: plan.perLine[i],
                 })),
               },
               payments: {
@@ -353,8 +361,8 @@ export class SalesService {
           let pointsEarned = 0;
           if (dto.customerId) {
             if (redeem) await changePoints(tx, dto.customerId, -redeem, 'REDEEM', created.id);
-            // delivery partner orders earn no points (the partner sets the price)
-            pointsEarned = partner ? 0 : pointsForAmount(amountDue);
+            // delivery partner orders earn no points (the partner sets the price); items with their own points earn those
+            pointsEarned = partner ? 0 : plan.earned;
             if (pointsEarned) await changePoints(tx, dto.customerId, pointsEarned, 'EARN', created.id);
             await tx.customer.update({
               where: { id: dto.customerId },
@@ -657,11 +665,30 @@ export class SalesService {
         const prevReturned = sale.refunds.reduce((s, r) => s + r.pointsReturned, 0);
         const prevReversed = sale.refunds.reduce((s, r) => s + r.pointsReversed, 0);
 
+        // Items paid with points give their points back and no money; the points taken off the whole bill come off
+        // the other items in proportion.
+        const pointItems = sale.items.filter((i) => i.pointsRedeemed > 0);
+        const itemPointsValue = pointItems.reduce((t, i) => t.plus(i.lineTotal), ZERO);
+        const wholeValue = sale.pointsDiscount.minus(itemPointsValue);
+        const wholePoints = sale.pointsRedeemed - pointItems.reduce((t, i) => t + i.pointsRedeemed, 0);
+        let pointsBackForItems = 0;
+        let paidLineSum = ZERO;
+        for (const r of refundItems) {
+          const item = itemsById.get(r.saleItemId)!;
+          if (item.pointsRedeemed > 0) {
+            const left = item.quantity.minus(item.refundedQty);
+            const back = item.pointsRedeemed * r.quantity.toNumber() / item.quantity.toNumber();
+            pointsBackForItems += r.quantity.eq(left) ? Math.ceil(back) : Math.floor(back);
+          } else paidLineSum = paidLineSum.plus(r.amount);
+        }
+        const paidBase = sale.total.minus(itemPointsValue);
+        const paidRatio = paidBase.gt(0) ? paidLineSum.div(paidBase) : ZERO;
+
         // Money back = items value minus the part that was paid with points.
         const amount = fullyRefunded
           ? sale.amountDue.minus(sale.refundedTotal)
-          : lineSum.minus(sale.pointsDiscount.mul(ratio)).toDecimalPlaces(2);
-        let pointsReturned = fullyRefunded ? sale.pointsRedeemed - prevReturned : Math.floor(sale.pointsRedeemed * ratio.toNumber());
+          : paidLineSum.minus(wholeValue.mul(paidRatio)).toDecimalPlaces(2);
+        let pointsReturned = fullyRefunded ? sale.pointsRedeemed - prevReturned : Math.min(sale.pointsRedeemed - prevReturned, pointsBackForItems + Math.floor(wholePoints * paidRatio.toNumber()));
         let pointsReversed = fullyRefunded ? sale.pointsEarned - prevReversed : Math.floor(sale.pointsEarned * ratio.toNumber());
 
         const refund = await tx.refund.create({
