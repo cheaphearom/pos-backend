@@ -77,6 +77,11 @@ const list3 = answer([outlet('5' + Date.now(), A.code)]);
 const pv3 = await call('POST', '/stores/brown-stores/preview', { token: admin, body: { response: list3 } });
 ok(pv3.j.rows[0].state === 'conflict' && /already belongs/.test(pv3.j.rows[0].problem), `a code already used is a problem: ${pv3.j.rows[0].problem}`);
 
+// the Client_API answer shape: result is the list itself
+const flat = { code: '100', name: 'Success', greeting: 'sousdey_bong', description: 'C31', result: [outlet('4' + Date.now(), 'T' + run + 'C', { name: 'BROWN Independence Beach–X', idoutlet: 'B17' + run })] };
+const pv4 = await call('POST', '/stores/brown-stores/preview', { token: admin, body: { response: flat } });
+ok(pv4.s === 201 && pv4.j.total === 1 && pv4.j.rows[0].state === 'new' && pv4.j.rows[0].name === 'BROWN Independence Beach–X', `result as a plain list is read (${pv4.s}, ${pv4.j.rows?.[0]?.state})`);
+
 // BROWN error answer
 const bad = await call('POST', '/stores/brown-stores/preview', { token: admin, body: { response: { code: '201', Message_EN: 'Invalid dev_kid' } } });
 ok(bad.s === 422 && /Invalid dev_kid/.test(bad.j.message), `a BROWN error is shown (${bad.j.message})`);

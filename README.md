@@ -189,9 +189,10 @@ Each store is in at most one group; each group has a unique short `code` and a `
 
 Super admins (with **integrations**) read BROWN's store list and choose which outlets to create or update:
 
-- `POST /stores/brown-stores/preview`: calls `brownpos_stores_sync` with `{ dev_kid, username, data_enc, action }`
-  (`action` defaults to `C`; the address defaults to `BROWN_STORES_API_URL`) and compares each outlet with the POS
-  stores. Nothing is saved. Each row is `new`, `changed` (with the fields that would change), `same` or `conflict`.
+- `POST /stores/brown-stores/preview`: calls `brownpos_stores_sync` (default
+  `https://dev.brown.com.kh/Client_API/V7/brownpos_stores_sync/`, setting `BROWN_STORES_API_URL`) with
+  `{ dev_kid, username, datas: { data_encryption, action } }` (`action` defaults to `C`; an older API_V17 address gets
+  the flat `{ dev_kid, username, data_enc, action }`) and compares each outlet in `result` with the POS stores. Nothing is saved. Each row is `new`, `changed` (with the fields that would change), `same` or `conflict`.
 - `POST /stores/brown-stores/sync`: the same fields plus `ids` (the ticked `idoutlet`s). The list is fetched again and
   only `new` and `changed` rows are applied.
 - Both also take `response`: the BROWN answer pasted from Postman, for when the POS server cannot reach BROWN.
@@ -209,7 +210,8 @@ A POS store with the same code and no BROWN id yet is linked to the outlet. A co
 store, a missing code, or a code used by two outlets is a `conflict` and is never synced. New stores sell every active
 product; tax, KHQR, printers and the store group are set by hand afterwards. Each sync is in the audit log
 (`BROWN_STORES_SYNCED`). The POS server makes the call, so an office address such as `192.168.1.157` only works from a
-server in that office: use BROWN's public address, or paste the response. Test: `npm run test:brown-stores`.
+server in that office: use BROWN's public address, or paste the response. `data_encryption` is typed in the popup
+each time (it is not saved). Test: `npm run test:brown-stores`.
 
 ## Zones (stores grouped by area)
 

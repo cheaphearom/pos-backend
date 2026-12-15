@@ -46,11 +46,25 @@ export function cleanAddress(v: unknown): string | null {
   return parts.length ? parts.join(', ') : null;
 }
 
+/**
+ * Request body, by address:
+ *  - Client_API .../brownpos_stores_sync/ (the default): { dev_kid, username, datas: { data_encryption, action } }
+ *  - API_V17 .../brownpos_stores_sync/ (older, flat): { dev_kid, username, data_enc, action }
+ */
+export function storesRequestBody(url: URL, dto: BrownStoresDto) {
+  const action = dto.action?.trim() || 'C';
+  const username = dto.username?.trim() ?? '';
+  const enc = dto.dataEnc?.trim() ?? '';
+  return /client_api/i.test(url.pathname)
+    ? { dev_kid: dto.devKid, username, datas: { data_encryption: enc, action } }
+    : { dev_kid: dto.devKid, username, data_enc: enc, action };
+}
+
 /** Reads a brownpos_stores_sync answer. Throws when BROWN answered with an error. */
 export function parseBrownStores(body: unknown): BrownOutlet[] {
   const b = (body ?? {}) as Record<string, any>;
   if (b.code !== undefined && String(b.code) !== '100') {
-    throw new UnprocessableEntityException(`BROWN answered code ${b.code}: ${text(b.Message_EN) || text(b.message) || 'no message'}`);
+    throw new UnprocessableEntityException(`BROWN answered code ${b.code}: ${text(b.Message_EN) || text(b.message) || [text(b.name), text(b.description)].filter(Boolean).join(' ') || 'no message'}`);
   }
   const items = Array.isArray(b.result?.items) ? b.result.items : Array.isArray(b.result) ? b.result : Array.isArray(b.items) ? b.items : null;
   if (!items) throw new UnprocessableEntityException('The BROWN answer has no store list (result.items)');
@@ -90,7 +104,7 @@ export class BrownStoresService {
       res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ dev_kid: dto.devKid, username: dto.username?.trim() ?? '', data_enc: dto.dataEnc ?? '', action: dto.action?.trim() || 'C' }),
+        body: JSON.stringify(storesRequestBody(url, dto)),
         signal: AbortSignal.timeout(brownConfig.timeoutMs),
       });
     } catch (e) {

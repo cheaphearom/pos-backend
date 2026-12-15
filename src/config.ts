@@ -92,5 +92,5 @@ export const brownConfig = {
   menuUrl: process.env.BROWN_MENU_API_URL ?? 'https://dev.brown.com.kh/Client_API/V7/brown_pos_menu_listing/',
   timeoutMs: num(process.env.BROWN_TIMEOUT_MS, 30_000),
   /** BROWN store list (Stores page > Sync stores). Reachable from the POS server. */
-  storesUrl: process.env.BROWN_STORES_API_URL ?? 'http://192.168.1.157/API_V17/brownpos_stores_sync/',
+  storesUrl: process.env.BROWN_STORES_API_URL ?? 'https://dev.brown.com.kh/Client_API/V7/brownpos_stores_sync/',
 };

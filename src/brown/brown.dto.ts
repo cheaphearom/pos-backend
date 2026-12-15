@@ -77,6 +77,7 @@ export class BrownStoresDto {
   @ValidateIf((o) => !o.response) @IsString() @MaxLength(100)
   username?: string;
 
+  /** data_encryption (sent inside datas for the Client_API address) */
   @ValidateIf((o) => !o.response) @IsString() @MaxLength(1000)
   dataEnc?: string;
 
