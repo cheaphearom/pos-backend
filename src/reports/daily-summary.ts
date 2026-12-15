@@ -12,7 +12,7 @@
  * "off" = never automatically), TELEGRAM_API_URL (tests only).
  */
 import { BadRequestException, forwardRef, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { REPORT_TIMEZONE } from '../config';
+import { config, REPORT_TIMEZONE } from '../config';
 import { Principal } from '../common/principal';
 import { PrismaService } from '../prisma/prisma.service';
 import { ReportsService } from './reports.module';
@@ -70,7 +70,7 @@ export class DailySummaryService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
-    if (process.env.NODE_ENV === 'test') return;
+    if (process.env.NODE_ENV === 'test' || !config.backgroundJobs) return;
     setTimeout(() => this.tick(), 15_000).unref();
     this.timer = setInterval(() => this.tick(), EVERY_MS);
     this.timer.unref();

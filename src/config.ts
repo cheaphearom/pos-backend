@@ -13,6 +13,15 @@ const num = (v: string | undefined, d: number) => (v === undefined || v === '' ?
 
 export const config = {
   port: num(process.env.PORT, 3000),
+  /**
+   * api (default): the tills, admin and everything else.
+   * brown-api: a second copy of the same API that answers only the BROWN App calls (/api/v1/brown/*) and /health.
+   * The Go brown-engine in front of it passes BROWN's quotes and orders here, so BROWN traffic runs in its own
+   * process and cannot slow the tills, while prices and promotions still come from this one code base.
+   */
+  appRole: (process.env.APP_ROLE === 'brown-api' ? 'brown-api' : 'api') as 'api' | 'brown-api',
+  /** Timed jobs (scheduled price changes, daily summary). Run them in one copy only: false in brown-api. */
+  backgroundJobs: process.env.BACKGROUND_JOBS !== 'false',
   nodeEnv: process.env.NODE_ENV ?? 'development',
   corsOrigins: (process.env.CORS_ORIGINS ?? '*').split(',').map((s) => s.trim()),
   redisUrl: process.env.REDIS_URL ?? 'redis://localhost:6379',
