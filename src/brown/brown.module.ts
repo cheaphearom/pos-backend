@@ -6,7 +6,9 @@ import { Role } from '@prisma/client';
 import { AuditService } from '../audit/audit.module';
 import { CurrentPrincipal, Permission, Roles } from '../common/decorators';
 import { Principal } from '../common/principal';
-import { BrownSyncAllDto, BrownSyncDto } from './brown.dto';
+import { BrownStoresDto, BrownStoresSyncDto, BrownSyncAllDto, BrownSyncDto } from './brown.dto';
+import { BrownStoresService } from './brown-stores';
+import { StoresModule } from '../stores/stores.module';
 import { BrownService } from './brown.service';
 import { BrownOrdersController, BrownOrdersService } from './brown-orders';
 import { SalesModule } from '../sales/sales.module';
@@ -18,7 +20,29 @@ export class BrownController {
   constructor(
     private readonly brown: BrownService,
     private readonly audit: AuditService,
+    private readonly brownStores: BrownStoresService,
   ) {}
+
+  /** BROWN store list compared with the POS stores: new, changed, same, or a problem. Changes nothing. */
+  @Roles(Role.SUPER_ADMIN) @Permission('integrations')
+  @Post('brown-stores/preview')
+  previewStores(@Body() dto: BrownStoresDto) {
+    return this.brownStores.preview(dto);
+  }
+
+  /** Create / update the ticked BROWN outlets as POS stores (idoutlet = BROWN id, bc_outlet_no = code). */
+  @Roles(Role.SUPER_ADMIN) @Permission('integrations')
+  @Post('brown-stores/sync')
+  async syncStores(@CurrentPrincipal() p: Principal, @Body() dto: BrownStoresSyncDto) {
+    const { ids, ...source } = dto;
+    const r = await this.brownStores.sync(source, ids);
+    this.audit.add(p, {
+      action: 'BROWN_STORES_SYNCED', entityType: 'store', entityId: 'all',
+      summary: `BROWN stores synced: ${r.created.length} new, ${r.updated.length} updated, ${r.skipped.length} skipped`,
+      details: { ...r, source: dto.response ? 'pasted' : 'api', ...(!dto.response && { apiUrl: dto.apiUrl || 'default' }) },
+    });
+    return r;
+  }
 
   /** The default BROWN API address (shown in the Sync dialog). */
   @Roles(Role.SUPER_ADMIN) @Permission('integrations')
@@ -65,5 +89,5 @@ export class BrownController {
   }
 }
 
-@Module({ imports: [SalesModule], controllers: [BrownController, BrownOrdersController], providers: [BrownService, BrownOrdersService] })
+@Module({ imports: [SalesModule, StoresModule], controllers: [BrownController, BrownOrdersController], providers: [BrownService, BrownOrdersService, BrownStoresService] })
 export class BrownModule {}

@@ -185,6 +185,32 @@ Each store is in at most one group; each group has a unique short `code` and a `
 - The group prices are copied into each member store's `inventory.price_override` and `product_options` rows
   (a database trigger and `GroupPricingService.sync`), so the POS, sales and online ordering read them as before.
 
+## BROWN store sync (Stores > Sync stores)
+
+Super admins (with **integrations**) read BROWN's store list and choose which outlets to create or update:
+
+- `POST /stores/brown-stores/preview`: calls `brownpos_stores_sync` with `{ dev_kid, username, data_enc, action }`
+  (`action` defaults to `C`; the address defaults to `BROWN_STORES_API_URL`) and compares each outlet with the POS
+  stores. Nothing is saved. Each row is `new`, `changed` (with the fields that would change), `same` or `conflict`.
+- `POST /stores/brown-stores/sync`: the same fields plus `ids` (the ticked `idoutlet`s). The list is fetched again and
+  only `new` and `changed` rows are applied.
+- Both also take `response`: the BROWN answer pasted from Postman, for when the POS server cannot reach BROWN.
+
+| BROWN field | POS store |
+|---|---|
+| `idoutlet` | BROWN id (`stores.external_id`): the unique key used to match |
+| `bc_outlet_no` | code (capitals, letters and digits only, e.g. `B015`) |
+| `name`, `phone` | name, phone |
+| `address` | address, without extra spaces and empty or `_` parts |
+| `zone_id` | zone `Zone 24`; `0` = no zone |
+| `status` | `3` = open; `2` and `1` = closed (`is_active` false; sales history stays) |
+
+A POS store with the same code and no BROWN id yet is linked to the outlet. A code that already belongs to another
+store, a missing code, or a code used by two outlets is a `conflict` and is never synced. New stores sell every active
+product; tax, KHQR, printers and the store group are set by hand afterwards. Each sync is in the audit log
+(`BROWN_STORES_SYNCED`). The POS server makes the call, so an office address such as `192.168.1.157` only works from a
+server in that office: use BROWN's public address, or paste the response. Test: `npm run test:brown-stores`.
+
 ## Zones (stores grouped by area)
 
 A **zone** is a plain name on each store (`stores.zone`), e.g. `Zone 21` with 4 stores. There is no zones table:
