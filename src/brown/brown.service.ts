@@ -17,12 +17,18 @@ export interface BrownItem {
   group: string | null;
   category: string;
   imageUrl: string | null;
+  /** Icons for the POS category tabs: the group's image, the category's icon and its icon while selected */
+  groupImage: string | null;
+  categoryIcon: string | null;
+  categoryActiveIcon: string | null;
+  /** Loyalty points per size (size "" = the item has one size); null = BROWN sent no points for the item */
+  points: { size: string; earn: number; redeem: number }[] | null;
   /** Lowest size price (the price shown on the POS tile); sizes add the difference */
   price: number;
   /** true when the response has the item's detail (sizes, options, add-ons): the full POS menu */
   hasDetail: boolean;
   /** S / M / L with their full price in this store, cheapest first */
-  sizes: { name: string; price: number; isDefault: boolean }[];
+  sizes: { name: string; price: number; isDefault: boolean; earn: number; redeem: number }[];
   /** Free choices, e.g. Sweetness: Less Sweet-50%, Extra Sweet-150% */
   modifiers: { group: string; options: string[] }[];
   /** Paid extras, e.g. Personalize: Extra Caramel Syrup +0.50 */
@@ -38,6 +44,17 @@ const money = (v: unknown) => {
   const n = Number(v);
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
 };
+/** Whole points (get_point / spend_point), 0 when missing */
+const pts = (v: unknown) => {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n > 0 && n < 1_000_000 ? n : 0;
+};
+/** An image address BROWN sends: absolute, or a path on its web site; "…/null" and empty mean none */
+export const brownImage = (v: unknown): string | null => {
+  let u = typeof v === 'string' ? v.trim() : '';
+  if (u.startsWith('/')) u = 'https://www.browncoffee.com.kh' + u;
+  return /^https?:\/\/\S+$/.test(u) && !/\/(null)?$/i.test(u) && u.length <= 1000 ? u : null;
+};
 const clean = (v: unknown, max: number) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 /** "Sweetness 3" and "Sweetness" are the same choice for the cashier */
 const groupName = (v: unknown) => clean(v, 60).replace(/\s+\d+$/, '');
@@ -45,13 +62,13 @@ const groupName = (v: unknown) => clean(v, 60).replace(/\s+\d+$/, '');
 /** Sizes, free options and paid add-ons from an item's `detail` (brown_pos_menu_listing, action list_item_menu_full). */
 function parseDetail(d: any): Pick<BrownItem, 'sizes' | 'modifiers' | 'addons'> {
   // fcode is BROWN's size code: 1 = S, 2 = M, 3 = L (size_name is only used for an unknown code)
-  const sizes = new Map<string, { name: string; price: number; isDefault: boolean; order: number }>();
+  const sizes = new Map<string, { name: string; price: number; isDefault: boolean; earn: number; redeem: number; order: number }>();
   for (const pr of Array.isArray(d?.prices) ? d.prices : []) {
     const fcode = Number(String(pr?.fcode ?? '').trim());
     const name = SIZE_BY_FCODE[fcode] ?? (clean(pr?.size_name, 60) || 'Regular');
     const price = money(pr?.price);
     if (price === null || sizes.has(name)) continue;
-    sizes.set(name, { name, price, isDefault: String(pr?.default_size ?? '').trim() === '1', order: Number.isFinite(fcode) && fcode > 0 ? fcode : 99 });
+    sizes.set(name, { name, price, isDefault: String(pr?.default_size ?? '').trim() === '1', earn: pts(pr?.get_point), redeem: pts(pr?.spend_point), order: Number.isFinite(fcode) && fcode > 0 ? fcode : 99 });
   }
   const sizeList = [...sizes.values()]
     .sort((a, b) => a.order - b.order || a.price - b.price || a.name.localeCompare(b.name))
@@ -143,9 +160,12 @@ export function parseBrownMenu(response: unknown): BrownItem[] {
   groups.forEach((g, gi) => {
     const groupName = String(g?.group_name ?? '').trim().slice(0, 100);
     const lastResort = LAST_RESORT.has(groupName.toLowerCase());
+    const groupImage = lastResort ? null : brownImage(g?.group_image);
     (Array.isArray(g?.categories) ? g.categories : []).forEach((c: any, ci: number) => {
       const category = String(c?.category_name ?? '').trim().slice(0, 100);
       if (!category || PERSONAL.has(category.toLowerCase())) return;
+      const categoryIcon = brownImage(c?.category_icon);
+      const categoryActiveIcon = brownImage(c?.category_active_icon);
       for (const it of Array.isArray(c?.items) ? c.items : []) {
         const hasDetail = !!it?.detail && typeof it.detail === 'object';
         const detail = hasDetail ? parseDetail(it.detail) : { sizes: [], modifiers: [], addons: [] };
@@ -153,15 +173,21 @@ export function parseBrownMenu(response: unknown): BrownItem[] {
         const price = Number(it?.price);
         // an item needs an id and a price: its own, or the sizes in its detail
         if (!sku || sku.length > 50 || (!detail.sizes.length && (!Number.isFinite(price) || price < 0))) continue;
-        const ownPic = typeof it?.item_picture === 'string' ? it.item_picture.trim() : '';
-        const detailPic = typeof it?.detail?.menu_picture === 'string' && it.detail.menu_picture.trim().startsWith('/') ? 'https://www.browncoffee.com.kh' + it.detail.menu_picture.trim() : '';
-        const pic = ownPic && !/\/(null)?$/.test(ownPic) ? ownPic : detailPic;
+        const pic = brownImage(it?.item_picture) ?? brownImage(it?.detail?.menu_picture);
+        // points: per size from the detail; without a detail, the item's spend_point (redeem only)
+        const points = detail.sizes.length
+          ? detail.sizes.map((x) => ({ size: detail.sizes.length > 1 ? x.name : '', earn: x.earn, redeem: x.redeem }))
+          : it?.spend_point !== undefined ? [{ size: '', earn: 0, redeem: pts(it.spend_point) }] : null;
         rows.push({
           sku,
           name: String(it?.item_name ?? it?.detail?.menu_name ?? sku).trim().slice(0, 200) || sku,
           group: lastResort ? null : groupName || null,
           category,
-          imageUrl: /^https?:\/\//.test(pic) && !/\/(null)?$/.test(pic) ? pic : null,
+          imageUrl: pic,
+          groupImage,
+          categoryIcon,
+          categoryActiveIcon,
+          points: points && points.filter((x) => x.earn || x.redeem),
           price: detail.sizes.length ? Math.min(...detail.sizes.map((x) => x.price)) : Math.round(price * 100) / 100,
           hasDetail,
           ...detail,
@@ -186,6 +212,8 @@ export interface BrownSyncResult {
   storePrices: number;
   /** Items whose sizes, options or add-ons changed in this store */
   optionsUpdated: number;
+  /** Items whose loyalty points changed */
+  pointsUpdated: number;
 }
 
 /** One store in a "sync all stores" run */
@@ -329,6 +357,8 @@ export class BrownService {
     const topBy = new Map(top.map((c) => [c.name.toLowerCase(), c]));
     let created = 0;
     const groupId = new Map<string, string>();
+    // icons: the group's image on the group; the category's icon and selected icon on the category
+    const icons = new Map<string, { imageUrl: string | null; activeImageUrl: string | null }>();
     for (const g of groups) {
       let id = topBy.get(g.toLowerCase())?.id;
       if (!id) {
@@ -336,6 +366,8 @@ export class BrownService {
         created++;
       }
       groupId.set(g, id);
+      const img = pairs.find((i) => i.group === g && i.groupImage)?.groupImage ?? null;
+      if (img) icons.set(id, { imageUrl: img, activeImageUrl: null });
     }
     const groupIds = new Set(groupId.values());
     const children = groupIds.size ? await tx.category.findMany({ where: { parentId: { in: [...groupIds] } }, select: { id: true, name: true, parentId: true } }) : [];
@@ -360,6 +392,19 @@ export class BrownService {
       }
       if (!parentId) topBy.set(i.category.toLowerCase(), { id, name: i.category, _count: { children: 0 } });
       catId.set(catKey(i), id);
+      if (i.categoryIcon || i.categoryActiveIcon) icons.set(id, { imageUrl: i.categoryIcon, activeImageUrl: i.categoryActiveIcon });
+    }
+    // BROWN's icons replace the old ones when they differ (no icon from BROWN: the category keeps its own)
+    if (icons.size) {
+      const have = await tx.category.findMany({ where: { id: { in: [...icons.keys()] } }, select: { id: true, imageUrl: true, activeImageUrl: true } });
+      for (const c of have) {
+        const want = icons.get(c.id)!;
+        const data = {
+          ...(want.imageUrl && want.imageUrl !== c.imageUrl && { imageUrl: want.imageUrl }),
+          ...(want.activeImageUrl && want.activeImageUrl !== c.activeImageUrl && { activeImageUrl: want.activeImageUrl }),
+        };
+        if (Object.keys(data).length) await tx.category.update({ where: { id: c.id }, data });
+      }
     }
     return { catId, created };
   }
@@ -464,15 +509,42 @@ export class BrownService {
         if (create.length) await tx.inventory.createMany({ data: create, skipDuplicates: true });
 
         const optionsUpdated = await this.syncOptions(tx, storeGroupId, items.filter((i) => i.hasDetail), prod);
+        const pointsUpdated = await this.syncPoints(tx, items, prod);
         // every store of the group gets the prices and options
         await this.pricing.syncGroup(tx, [storeGroupId], products.map((p) => p.id));
 
-        return { categoriesCreated, productsCreated: fresh.length, productsUpdated: updated, addedToStore: added, storePrices, optionsUpdated };
+        return { categoriesCreated, productsCreated: fresh.length, productsUpdated: updated, addedToStore: added, storePrices, optionsUpdated, pointsUpdated };
       },
       { timeout: 120_000, maxWait: 10_000 },
     );
     this.log.log(`BROWN menu synced for ${store.code}: ${items.length} items, ${result.productsCreated} new, ${result.productsUpdated} updated, ${result.optionsUpdated} with new options`);
     return { store: store.code, brownStoreId: brownStoreId ?? null, items: items.length, ...result };
+  }
+
+  /**
+   * Loyalty points of each item (get_point / spend_point per size). The item's rows are replaced by BROWN's when they
+   * differ; an item BROWN sends no points for keeps the ones set in the portal. Changed items get a new updated_at,
+   * so cashier screens download them again.
+   */
+  private async syncPoints(tx: Prisma.TransactionClient, items: BrownItem[], prod: Map<string, { id: string }>): Promise<number> {
+    const known = items.filter((i) => i.points !== null);
+    if (!known.length) return 0;
+    const ids = known.map((i) => prod.get(i.sku)!.id);
+    const rows = await tx.productPoints.findMany({ where: { productId: { in: ids } }, select: { productId: true, size: true, earn: true, redeem: true } });
+    const key = (r: { size: string; earn: number; redeem: number }) => `${r.size}:${r.earn}:${r.redeem}`;
+    const haveBy = new Map<string, string[]>();
+    for (const r of rows) haveBy.set(r.productId, [...(haveBy.get(r.productId) ?? []), key(r)]);
+    const changed: string[] = [];
+    for (const i of known) {
+      const pid = prod.get(i.sku)!.id;
+      const want = i.points!.map(key).sort().join();
+      if ((haveBy.get(pid) ?? []).sort().join() === want) continue;
+      await tx.productPoints.deleteMany({ where: { productId: pid } });
+      if (i.points!.length) await tx.productPoints.createMany({ data: i.points!.map((x) => ({ productId: pid, ...x })) });
+      changed.push(pid);
+    }
+    if (changed.length) await tx.product.updateMany({ where: { id: { in: changed } }, data: { updatedAt: new Date() } });
+    return changed.length;
   }
 
   /**

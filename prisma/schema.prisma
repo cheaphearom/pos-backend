@@ -442,17 +442,22 @@ model RefreshToken {
 // ─────────────────────── Catalogue & Stock ───────────────────────
 
 model Category {
-  id        String   @id @default(uuid()) @db.Uuid
-  name      String   @db.VarChar(100)
+  id             String   @id @default(uuid()) @db.Uuid
+  name           String   @db.VarChar(100)
   /// Khmer name
-  nameKm    String?  @map("name_km") @db.VarChar(100)
-  parentId  String?  @map("parent_id") @db.Uuid
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  nameKm         String?  @map("name_km") @db.VarChar(100)
+  parentId       String?  @map("parent_id") @db.Uuid
+  /// Icon on the POS category tab (BROWN group_image / category_icon)
+  imageUrl       String?  @map("image_url")
+  /// Icon while the tab is selected (BROWN category_active_icon); falls back to imageUrl
+  activeImageUrl String?  @map("active_image_url")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
 
-  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
-  children Category[] @relation("CategoryTree")
+  parent   Category?       @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children Category[]      @relation("CategoryTree")
   products Product[]
+  photos   CategoryPhoto[]
 
   @@unique([parentId, name])
   @@map("categories")
@@ -460,34 +465,36 @@ model Category {
 
 /// One shared catalogue for all stores. Which stores sell a product, and their own price and stock, live in Inventory.
 model Product {
-  id              String   @id @default(uuid()) @db.Uuid
-  sku             String   @unique @db.VarChar(50)
-  barcode         String?  @unique @db.VarChar(64)
-  name            String   @db.VarChar(200)
+  id              String          @id @default(uuid()) @db.Uuid
+  sku             String          @unique @db.VarChar(50)
+  barcode         String?         @unique @db.VarChar(64)
+  name            String          @db.VarChar(200)
   /// Khmer name, shown when the screen is in Khmer
-  nameKm          String?  @map("name_km") @db.VarChar(200)
+  nameKm          String?         @map("name_km") @db.VarChar(200)
   description     String?
-  categoryId      String?  @map("category_id") @db.Uuid
-  unit            String   @default("pcs") @db.VarChar(20)
-  costPrice       Decimal  @default(0) @map("cost_price") @db.Decimal(14, 6) // per unit; ingredients can cost $0.0016 per ml
-  sellPrice       Decimal  @map("sell_price") @db.Decimal(14, 2)
-  taxable         Boolean  @default(true)
-  trackStock      Boolean  @default(true) @map("track_stock") // false for services
-  isActive        Boolean  @default(true) @map("is_active")
-  imageUrl        String?  @map("image_url")
+  categoryId      String?         @map("category_id") @db.Uuid
+  unit            String          @default("pcs") @db.VarChar(20)
+  costPrice       Decimal         @default(0) @map("cost_price") @db.Decimal(14, 6) // per unit; ingredients can cost $0.0016 per ml
+  sellPrice       Decimal         @map("sell_price") @db.Decimal(14, 2)
+  taxable         Boolean         @default(true)
+  trackStock      Boolean         @default(true) @map("track_stock") // false for services
+  isActive        Boolean         @default(true) @map("is_active")
+  imageUrl        String?         @map("image_url")
   /// Ingredient / supply (beans, milk, cups): kept in stock, used by recipes, not sold at the POS
-  isIngredient    Boolean  @default(false) @map("is_ingredient")
+  isIngredient    Boolean         @default(false) @map("is_ingredient")
   /// Shown on the online ordering menu
-  onlineAvailable Boolean  @default(false) @map("online_available")
+  onlineAvailable Boolean         @default(false) @map("online_available")
   /// Bakery / kitchen item made here in batches. Its recipe is for ONE batch and is used when the batch is made,
   /// not when it is sold (sales take finished pieces from stock).
-  madeInHouse     Boolean  @default(false) @map("made_in_house")
+  madeInHouse     Boolean         @default(false) @map("made_in_house")
   /// Pieces one recipe batch makes (e.g. 24 croissants)
-  batchYield      Decimal  @default(1) @map("batch_yield") @db.Decimal(10, 3)
+  batchYield      Decimal         @default(1) @map("batch_yield") @db.Decimal(10, 3)
   /// Fresh for this many hours after baking (unsold pieces after that are written off)
-  shelfLifeHours  Int?     @map("shelf_life_hours")
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  shelfLifeHours  Int?            @map("shelf_life_hours")
+  /// Loyalty points for this item, per size (BROWN get_point / spend_point)
+  points          ProductPoints[]
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
 
   category          Category?              @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   modifierGroups    ProductModifierGroup[]
@@ -771,26 +778,27 @@ model Sale {
 }
 
 model SaleItem {
-  id            String  @id @default(uuid()) @db.Uuid
-  saleId        String  @map("sale_id") @db.Uuid
-  lineNo        Int     @map("line_no") // order on the receipt
-  productId     String  @map("product_id") @db.Uuid
-  sku           String  @db.VarChar(50) // snapshot at time of sale
-  name          String  @db.VarChar(200)
-  nameKm        String? @map("name_km") @db.VarChar(200) // Khmer name at the time of sale (receipts)
-  quantity      Decimal @db.Decimal(14, 3)
-  unitPrice     Decimal @map("unit_price") @db.Decimal(14, 2)
-  costPrice     Decimal @map("cost_price") @db.Decimal(14, 6) // per unit at the time of sale (recipe cost for drinks)
-  discount      Decimal @default(0) @db.Decimal(14, 2) // line + share of sale discount
-  taxRate       Decimal @map("tax_rate") @db.Decimal(5, 4)
-  netAmount     Decimal @map("net_amount") @db.Decimal(14, 2) // qty*price - discount
-  taxAmount     Decimal @map("tax_amount") @db.Decimal(14, 2)
-  lineTotal     Decimal @map("line_total") @db.Decimal(14, 2) // net + tax
-  refundedQty   Decimal @default(0) @map("refunded_qty") @db.Decimal(14, 3)
-  modifiers     Json? // snapshot: [{ group, option, price }]
-  note          String? @db.VarChar(200) // e.g. "less sweet", "hot please"
-  promotionId   String? @map("promotion_id") @db.Uuid
-  promoDiscount Decimal @default(0) @map("promo_discount") @db.Decimal(14, 2) // part of `discount` that came from the promotion
+  id             String  @id @default(uuid()) @db.Uuid
+  saleId         String  @map("sale_id") @db.Uuid
+  lineNo         Int     @map("line_no") // order on the receipt
+  productId      String  @map("product_id") @db.Uuid
+  sku            String  @db.VarChar(50) // snapshot at time of sale
+  name           String  @db.VarChar(200)
+  nameKm         String? @map("name_km") @db.VarChar(200) // Khmer name at the time of sale (receipts)
+  quantity       Decimal @db.Decimal(14, 3)
+  unitPrice      Decimal @map("unit_price") @db.Decimal(14, 2)
+  costPrice      Decimal @map("cost_price") @db.Decimal(14, 6) // per unit at the time of sale (recipe cost for drinks)
+  discount       Decimal @default(0) @db.Decimal(14, 2) // line + share of sale discount
+  taxRate        Decimal @map("tax_rate") @db.Decimal(5, 4)
+  netAmount      Decimal @map("net_amount") @db.Decimal(14, 2) // qty*price - discount
+  taxAmount      Decimal @map("tax_amount") @db.Decimal(14, 2)
+  lineTotal      Decimal @map("line_total") @db.Decimal(14, 2) // net + tax
+  refundedQty    Decimal @default(0) @map("refunded_qty") @db.Decimal(14, 3)
+  modifiers      Json? // snapshot: [{ group, option, price }]
+  note           String? @db.VarChar(200) // e.g. "less sweet", "hot please"
+  promotionId    String? @map("promotion_id") @db.Uuid
+  promoDiscount  Decimal @default(0) @map("promo_discount") @db.Decimal(14, 2) // part of `discount` that came from the promotion
+  pointsRedeemed Int     @default(0) @map("points_redeemed") // the member paid for this line with points (its value is in sale.pointsDiscount)
 
   sale        Sale         @relation(fields: [saleId], references: [id], onDelete: Cascade)
   promotion   Promotion?   @relation(fields: [promotionId], references: [id], onDelete: SetNull)
@@ -1922,4 +1930,35 @@ model PrintJob {
   @@index([storeId, status, createdAt])
   @@index([createdAt])
   @@map("print_jobs")
+}
+
+/// Loyalty points of a product per size ("" = the item has one size, or any size without its own row).
+/// earn: points a member gets for buying one; redeem: points that pay for one (0 = cannot be paid with points).
+model ProductPoints {
+  productId String   @map("product_id") @db.Uuid
+  size      String   @default("") @db.VarChar(60)
+  earn      Int      @default(0)
+  redeem    Int      @default(0)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([productId, size])
+  @@map("product_points")
+}
+
+/// An icon uploaded in the portal for a category tab: slot "image" (normal) or "active" (selected).
+/// The category's imageUrl / activeImageUrl then points to /api/v1/categories/<id>/image/<slot>?v=<time>.
+model CategoryPhoto {
+  categoryId String   @map("category_id") @db.Uuid
+  slot       String   @db.VarChar(10)
+  mimeType   String   @map("mime_type") @db.VarChar(40)
+  image      Bytes
+  sizeBytes  Int      @map("size_bytes")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([categoryId, slot])
+  @@map("category_photos")
 }

@@ -10,7 +10,7 @@ import { ApiBearerAuth, ApiSecurity, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { CurrentPrincipal, Permission, Public, Roles, Scopes } from '../common/decorators';
 import { assertStoreAccess, Principal } from '../common/principal';
-import { BulkPriceDto, BulkUpsertProductsDto, CreateProductDto, PartnerSoldOutDto, ProductQueryDto, SetSizePricesDto, UpdateProductDto } from './products.dto';
+import { BulkPriceDto, BulkUpsertProductsDto, CreateProductDto, PartnerSoldOutDto, ProductQueryDto, SetPointsDto, SetSizePricesDto, UpdateProductDto } from './products.dto';
 import { ProductsService } from './products.service';
 import { priceChangeLabel, priceChangeWhere, PriceScheduleService, SchedulePriceDto } from './price-schedule';
 import { metaOf, PriceHistoryService } from '../prices/price-history.module';
@@ -149,6 +149,18 @@ export class ProductsController {
     const product = await this.products.get(p, id).catch(() => null);
     this.audit.add(p, { action: 'PRODUCT_SIZE_PRICES_CHANGED', entityType: 'product', entityId: product?.sku ?? id,
       summary: `${product?.name ?? 'Product'}: size prices changed in ${dto.groups.length} store group(s)` });
+    return out;
+  }
+
+  /** Loyalty points per size: earned when a member buys one, and the points that pay for one. */
+  @Roles(Role.SUPER_ADMIN) @Permission('products')
+  @Scopes('products:write')
+  @Put(':id/points')
+  async setPoints(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() dto: SetPointsDto) {
+    const out = await this.products.setPoints(id, dto);
+    const product = await this.prisma.product.findUnique({ where: { id }, select: { name: true, sku: true } });
+    this.audit.add(p, { action: 'PRODUCT_POINTS_CHANGED', entityType: 'product', entityId: product?.sku ?? id,
+      summary: `${product?.name ?? 'Product'}: points ${out.map((x) => `${x.size || 'all sizes'} earn ${x.earn} / redeem ${x.redeem}`).join(', ') || 'removed'}` });
     return out;
   }
 

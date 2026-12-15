@@ -213,6 +213,34 @@ product; tax, KHQR, printers and the store group are set by hand afterwards. Eac
 server in that office: use BROWN's public address, or paste the response. `data_encryption` is typed in the popup
 each time (it is not saved). Test: `npm run test:brown-stores`.
 
+## Category icons and item points (BROWN menu)
+
+The BROWN menu sync (Stores > Sync menu, `list_item_menu_full`) also saves:
+
+- **Category icons:** the group's `group_image` goes on the group (top-level category). A category's `category_icon`
+  and `category_active_icon` go on the category. The POS tab shows the icon, and the selected icon while the tab is
+  chosen. A `/uploads/...` path becomes `https://www.browncoffee.com.kh/uploads/...`. An icon BROWN leaves out keeps
+  the category's own. Admins can type an address or upload an icon on the Categories page:
+  `POST /categories/:id/image/image|active` with the picture as the body (JPG, PNG or WebP, up to 2 MB). The picture
+  is served publicly at `GET /categories/:id/image/:slot`.
+- **Item points** (table `product_points`): `get_point` / `spend_point` for each size, keyed by the size name
+  (S / M / L), or `""` for an item with one size. Items without a detail keep only `spend_point`. When an item's
+  points change, it gets a new `updated_at`, so tills download it again. Set them by hand with
+  `PUT /products/:id/points` `{ points: [{ size, earn, redeem }] }`, or in the product popup under Loyalty points.
+
+At checkout (`POST /sales`):
+
+- **Earn:** an item with its own `earn` points gives `earn × quantity`. Other items earn by money
+  (`LOYALTY_EARN_RATE`) on their share of what is paid. A sale with no item points earns exactly as before.
+- **Pay with points:** `items[].payWithPoints: true` makes a member pay for that line with `redeem × quantity`
+  points. The line's whole total comes off the bill (it is in `pointsDiscount`), and the line earns nothing. This
+  needs a member and a connection, works for whole items only, and is not allowed on partner orders. An item with
+  no redeem points is refused.
+- **Refund:** a line paid with points gives its points back and no money. Points taken off the whole bill come
+  off the other lines in proportion.
+
+Test: `npm run test:item-points`.
+
 ## Zones (stores grouped by area)
 
 A **zone** is a plain name on each store (`stores.zone`), e.g. `Zone 21` with 4 stores. There is no zones table:

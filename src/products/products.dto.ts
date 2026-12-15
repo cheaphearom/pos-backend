@@ -145,6 +145,26 @@ export class GroupSizePricesDto {
   prices: SizePriceDto[];
 }
 
+/** Loyalty points of one size ("" = every size / an item with one size) */
+export class SizePointsDto {
+  @IsString() @MaxLength(60)
+  size: string;
+
+  /** Points a member earns for one */
+  @Type(() => Number) @IsInt() @Min(0) @Max(999999)
+  earn: number;
+
+  /** Points that pay for one (0 = cannot be paid with points) */
+  @Type(() => Number) @IsInt() @Min(0) @Max(999999)
+  redeem: number;
+}
+
+/** Replaces the product's loyalty points */
+export class SetPointsDto {
+  @IsArray() @ArrayMaxSize(20) @ValidateNested({ each: true }) @Type(() => SizePointsDto)
+  points: SizePointsDto[];
+}
+
 /** Full prices per size (S / M / L) for each store group */
 export class SetSizePricesDto {
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(200) @ValidateNested({ each: true }) @Type(() => GroupSizePricesDto)
