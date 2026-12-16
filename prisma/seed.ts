@@ -50,6 +50,12 @@ async function main() {
   // Prices are set per store group. Siem Reap is a tourist area: its group sells slightly higher.
   const tourist = await prisma.storeGroup.upsert({ where: { name: 'Tourist area' }, update: {}, create: { code: 'TOUR', name: 'Tourist area', note: 'Siem Reap: prices about 10% higher' } });
   const city = await prisma.storeGroup.upsert({ where: { name: 'City stores' }, update: {}, create: { code: 'CITY', name: 'City stores', note: 'Phnom Penh: normal prices' } });
+  // Each store group sells at its own price group; BROWN APP prices every BROWN App order (made by the migration)
+  const touristPg = await prisma.priceGroup.upsert({ where: { code: 'TOUR' }, update: {}, create: { code: 'TOUR', name: 'Tourist area' } });
+  const cityPg = await prisma.priceGroup.upsert({ where: { code: 'CITY' }, update: {}, create: { code: 'CITY', name: 'City stores' } });
+  await prisma.storeGroup.update({ where: { id: tourist.id }, data: { priceGroupId: touristPg.id } });
+  await prisma.storeGroup.update({ where: { id: city.id }, data: { priceGroupId: cityPg.id } });
+  if (!(await prisma.priceGroup.count({ where: { kind: 'APP' } }))) await prisma.priceGroup.create({ data: { code: 'APP', name: 'BROWN APP', kind: 'APP', note: 'Every BROWN App order, in every store' } });
   // Delivery partners: their orders are entered at the POS, at the partner's prices (here: about 20% more in the city)
   const partners: { id: string; code: string }[] = [];
   for (const [i, [code, name]] of [['GRAB', 'Grab'], ['FOODPANDA', 'foodpanda'], ['NHAM24', 'Nham24']].entries()) {
@@ -98,7 +104,7 @@ async function main() {
         },
       });
       const touristPrice = Math.round(price * 1.1 * 100) / 100;
-      await prisma.groupPrice.upsert({ where: { groupId_productId: { groupId: tourist.id, productId: product.id } }, update: {}, create: { groupId: tourist.id, productId: product.id, price: touristPrice } });
+      await prisma.groupPrice.upsert({ where: { priceGroupId_productId: { priceGroupId: touristPg.id, productId: product.id } }, update: {}, create: { priceGroupId: touristPg.id, productId: product.id, price: touristPrice } });
       for (const partner of partners.slice(0, 2)) {
         const partnerPrice = Math.round(price * 1.2 * 20) / 20; // to 5 cents
         await prisma.partnerPrice.upsert({ where: { partnerId_groupId_productId: { partnerId: partner.id, groupId: city.id, productId: product.id } }, update: {}, create: { partnerId: partner.id, groupId: city.id, productId: product.id, price: partnerPrice } });

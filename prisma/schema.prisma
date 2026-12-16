@@ -171,9 +171,10 @@ model StoreGroup {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  /// The price group whose prices this group's stores sell at (one store group per price group). None = the normal prices.
+  priceGroupId    String?             @unique @map("price_group_id") @db.Uuid
+  priceGroup      PriceGroup?         @relation(fields: [priceGroupId], references: [id], onDelete: SetNull)
   stores          Store[]
-  prices          GroupPrice[]
-  options         GroupOption[]
   partnerPrices   PartnerPrice[]
   partnerOptions  PartnerOption[]
   saleTypePrices  SaleTypePrice[]
@@ -185,37 +186,64 @@ model StoreGroup {
   @@map("store_groups")
 }
 
-/// A product's price in one store group (instead of its normal price)
+enum PriceGroupKind {
+  /// Walk-in prices of one store group (its stores sell at them at the till)
+  STORE
+  /// The BROWN App price group: every BROWN App order, in every store
+  APP
+}
+
+/// A named price list (e.g. ROASTERY PARK). A STORE price group is used by at most one store group; the APP price
+/// group (BROWN APP, made by the migration, only one) prices every BROWN App order in every store.
+model PriceGroup {
+  id        String         @id @default(uuid()) @db.Uuid
+  /// Short code, e.g. RPARK, APP
+  code      String         @unique @db.VarChar(20)
+  name      String         @unique @db.VarChar(80)
+  kind      PriceGroupKind @default(STORE)
+  note      String?        @db.VarChar(200)
+  createdAt DateTime       @default(now()) @map("created_at")
+  updatedAt DateTime       @updatedAt @map("updated_at")
+
+  storeGroup StoreGroup?
+  prices     GroupPrice[]
+  options    GroupOption[]
+
+  @@map("price_groups")
+}
+
+/// A product's price in one price group (instead of its normal price)
 model GroupPrice {
-  groupId   String   @map("group_id") @db.Uuid
-  productId String   @map("product_id") @db.Uuid
-  price     Decimal  @db.Decimal(14, 2)
-  updatedAt DateTime @updatedAt @map("updated_at")
+  priceGroupId String   @map("price_group_id") @db.Uuid
+  productId    String   @map("product_id") @db.Uuid
+  price        Decimal  @db.Decimal(14, 2)
+  updatedAt    DateTime @updatedAt @map("updated_at")
 
-  group   StoreGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  product Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  priceGroup PriceGroup @relation(fields: [priceGroupId], references: [id], onDelete: Cascade)
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
 
-  @@id([groupId, productId])
+  @@id([priceGroupId, productId])
   @@index([productId])
   @@map("group_prices")
 }
 
-/// The options one product offers in one store group, with their price (e.g. sizes S +0.00, M +0.50).
-/// Same meaning as ProductOption, for a group: copied to the ProductOption rows of every store in the group.
+/// The options one product offers in one price group, with their price (e.g. sizes S +0.00, M +0.50).
+/// Same meaning as ProductOption, for a price group: a STORE price group's rows are copied to the ProductOption rows
+/// of every store in its store group; the APP price group's rows are used for BROWN App orders.
 model GroupOption {
-  id         String   @id @default(uuid()) @db.Uuid
-  groupId    String   @map("group_id") @db.Uuid
-  productId  String   @map("product_id") @db.Uuid
-  optionId   String   @map("option_id") @db.Uuid
-  priceDelta Decimal  @default(0) @map("price_delta") @db.Decimal(14, 2)
-  isDefault  Boolean  @default(false) @map("is_default")
-  updatedAt  DateTime @updatedAt @map("updated_at")
+  id           String   @id @default(uuid()) @db.Uuid
+  priceGroupId String   @map("price_group_id") @db.Uuid
+  productId    String   @map("product_id") @db.Uuid
+  optionId     String   @map("option_id") @db.Uuid
+  priceDelta   Decimal  @default(0) @map("price_delta") @db.Decimal(14, 2)
+  isDefault    Boolean  @default(false) @map("is_default")
+  updatedAt    DateTime @updatedAt @map("updated_at")
 
-  group   StoreGroup     @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  product Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
-  option  ModifierOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  priceGroup PriceGroup     @relation(fields: [priceGroupId], references: [id], onDelete: Cascade)
+  product    Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  option     ModifierOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
 
-  @@unique([groupId, productId, optionId])
+  @@unique([priceGroupId, productId, optionId])
   @@index([productId])
   @@map("group_options")
 }
@@ -1349,6 +1377,8 @@ model ModifierOption {
   id         String  @id @default(uuid()) @db.Uuid
   groupId    String  @map("group_id") @db.Uuid
   name       String  @db.VarChar(60)
+  /// BROWN's code for this option (addon_code, e.g. IR-00311, or modifier_code), set by the menu sync; orders may send it instead of the name
+  code       String? @db.VarChar(40)
   priceDelta Decimal @default(0) @map("price_delta") @db.Decimal(14, 2) // added to the item price
   isDefault  Boolean @default(false) @map("is_default")
   sortOrder  Int     @default(0) @map("sort_order")

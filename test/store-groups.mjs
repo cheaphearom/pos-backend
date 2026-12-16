@@ -31,7 +31,9 @@ ok((await call('POST', '/store-groups', { token: admin, body: { code, name: name
 
 // a group price, then PP02 joins: the group's price wins unless kept
 const set = await call('PUT', `/store-groups/products/${water.id}`, { token: admin, body: { groups: [{ groupId: g.id, price: 0.95 }] } });
-ok(set.s === 200 && set.j.groups.find((x) => x.groupId === g.id)?.price === 0.95, 'group price set to 0.95');
+// a store group without a price group gets one (its code and name) when a price is set for it
+const pg = set.j.groups?.find((x) => x.storeGroupId === g.id);
+ok(set.s === 200 && pg?.price === 0.95 && pg.code === code && pg.name === name, `group price set to 0.95 in its new price group ${pg?.code}`);
 ok(await price(pp02.id) !== 0.95, 'PP02 not in the group yet: price unchanged');
 const prev = (await call('GET', `/store-groups/${g.id}/join-preview?storeId=${pp02.id}`, { token: admin })).j;
 ok(!prev.adoptAll && prev.differences.some((d) => d.productId === water.id), `join preview lists the water (${prev.differences.length} difference(s))`);
@@ -51,6 +53,8 @@ ok(hist.some((h) => h.source === 'STORE_GROUP' && h.store?.code === 'PP02') && h
 // back to how it was
 ok((await call('PUT', `/store-groups/stores/${pp02.id}`, { token: admin, body: { groupId: pp02Group } })).s === 200, 'PP02 back in its old group');
 ok((await call('DELETE', `/store-groups/${g.id}`, { token: admin })).s === 200, 'group deleted');
+ok((await call('GET', '/price-groups', { token: admin })).j.find((x) => x.id === pg?.groupId)?.storeGroup === null, 'its price group stays, free for another store group');
+ok((await call('DELETE', `/price-groups/${pg?.groupId}`, { token: admin })).s === 200, 'price group deleted');
 ok(await price(pp02.id) === pp02Start, `PP02 price back to ${pp02Start}`);
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -32,11 +32,13 @@ export function priceChangeLabel(dto: BulkPriceDto, where?: string | null) {
   return `${what}${dto.round ? `, rounded to ${dto.round}` : ''}, ${scope}`.slice(0, 200);
 }
 
-/** The name shown in labels: the store group, or "GRAB · City stores" for a partner change */
+/** The name shown in labels: the price group (older changes: the store group), or "GRAB · City stores" for a partner change */
 export async function priceChangeWhere(prisma: PrismaService, dto: BulkPriceDto): Promise<string | undefined> {
   if ((dto.scope !== 'GROUP' && dto.scope !== 'PARTNER') || !dto.groupId) return undefined;
   const [group, partner] = await Promise.all([
-    prisma.storeGroup.findUnique({ where: { id: dto.groupId }, select: { name: true } }),
+    dto.scope === 'GROUP'
+      ? prisma.priceGroup.findUnique({ where: { id: dto.groupId }, select: { name: true } }).then((g) => g ?? prisma.storeGroup.findUnique({ where: { id: dto.groupId }, select: { name: true } }))
+      : prisma.storeGroup.findUnique({ where: { id: dto.groupId }, select: { name: true } }),
     dto.scope === 'PARTNER' && dto.partnerId ? prisma.deliveryPartner.findUnique({ where: { id: dto.partnerId }, select: { code: true } }) : null,
   ]);
   return partner ? `${partner.code} · ${group?.name ?? ''}` : group?.name;

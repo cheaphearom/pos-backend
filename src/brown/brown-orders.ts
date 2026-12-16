@@ -234,7 +234,7 @@ export class BrownOrdersService {
       where: { sku: { in: skus } },
       select: {
         id: true, sku: true, name: true, isActive: true,
-        modifierGroups: { orderBy: { sortOrder: 'asc' }, select: { group: { select: { id: true, name: true, type: true, isActive: true, minSelect: true, options: { where: { isActive: true }, orderBy: { sortOrder: 'asc' }, select: { id: true, name: true, groupId: true, isDefault: true } } } } } },
+        modifierGroups: { orderBy: { sortOrder: 'asc' }, select: { group: { select: { id: true, name: true, type: true, isActive: true, minSelect: true, options: { where: { isActive: true }, orderBy: { sortOrder: 'asc' }, select: { id: true, name: true, code: true, groupId: true, isDefault: true } } } } } },
       },
     });
     const bySku = new Map(products.map((x) => [x.sku, x]));
@@ -256,7 +256,8 @@ export class BrownOrdersService {
         for (const g of groups) {
           if ((g.type === 'SIZE') !== onlySize && !(gName && norm(g.name) === gName)) continue;
           if (gName && norm(g.name) !== gName) continue;
-          const o = g.options.find((x) => norm(x.name) === oName);
+          // by name, or by BROWN's code (addon_code / modifier_code) saved by the menu sync
+          const o = g.options.find((x) => norm(x.name) === oName) ?? g.options.find((x) => !!x.code && norm(x.code) === oName);
           if (o) return o.id;
           // A size can also match by meaning: L = Large = 3
           const k = g.type === 'SIZE' ? sizeKey(oName) : -1;
@@ -273,7 +274,8 @@ export class BrownOrdersService {
           // Without a size the sale cannot be priced: say which sizes this item has
           const names = sizeGroups.flatMap((g) => g.options.map((o) => o.name)).join(', ');
           throw new UnprocessableEntityException(`Line ${n + 1} ${prod.name} (${prod.sku}): size "${it.size.trim()}" is not on the POS menu. Sizes: ${names}`);
-        } else unknown.push(`size ${it.size.trim()}`);
+        }
+        // No size group: a one-size item (BROWN still sends size 1 / S for it), so nothing to pick
       }
       for (const o of it.options ?? []) {
         if (!o.trim()) continue;
