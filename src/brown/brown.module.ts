@@ -12,6 +12,7 @@ import { StoresModule } from '../stores/stores.module';
 import { BrownService } from './brown.service';
 import { BrownOrdersController, BrownOrdersService } from './brown-orders';
 import { BrownMembersController, BrownMembersService } from './brown-members';
+import { BrownMemberLinksController, MemberLinksController, MemberLinksService } from './brown-member-links';
 import { SalesModule } from '../sales/sales.module';
 
 @ApiTags('Stores')
@@ -90,5 +91,5 @@ export class BrownController {
   }
 }
 
-@Module({ imports: [SalesModule, StoresModule], controllers: [BrownController, BrownOrdersController, BrownMembersController], providers: [BrownService, BrownOrdersService, BrownStoresService, BrownMembersService] })
+@Module({ imports: [SalesModule, StoresModule], controllers: [BrownController, BrownOrdersController, BrownMembersController, BrownMemberLinksController, MemberLinksController], providers: [BrownService, BrownOrdersService, BrownStoresService, BrownMembersService, MemberLinksService] })
 export class BrownModule {}

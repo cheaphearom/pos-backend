@@ -643,26 +643,30 @@ member id (letters, digits, `_` or `-`, up to 40).
 Checkout quotes and orders can send `customer.memberId` instead of (or with) `customer.phone`; the member id is
 tried first.
 
-**Member QR at the till.** The BROWN app shows a signed code that it makes on the phone and changes every minute:
+**Member QR on the customer display.** The cashier taps **BROWN App** on the till; the customer display shows a
+one-time QR; the customer scans it with the BROWN app; BROWN's server sends the POS who scanned it.
 
 ```
-BRN1.<memberId>.<expiry>.<signature>
-expiry     Unix time in seconds, e.g. now + 60
-memberKey  HMAC-SHA256( BROWN_QR_SECRET, "member:<memberId>" )   (32 bytes; BROWN's server gives it to the app at sign-in)
-signature  base64url( HMAC-SHA256( memberKey, "BRN1.<memberId>.<expiry>" ) )   (43 characters, no padding)
+QR text   LOKPOS-M1.<code>          code: 24 characters (A-Z a-z 0-9 _ -), works once, for BROWN_MEMBER_LINK_SEC (default 120)
 ```
 
-The shared secret stays on BROWN's server and the POS server. A phone only holds its own member's key, so someone
-who unpacks the app can sign codes for their own member, not for anyone else.
+**`POST /api/v1/brown/member-links/claim`** (same API key, `brown:orders`):
 
-The cashier scans it in the POS search box. The POS checks the signature and expiry, then puts the member on the
-sale and shows their points, wallet money and type. Refused: a wrong signature ("not genuine"), more than 30 seconds
-past its expiry ("expired"), an expiry more than `BROWN_QR_MAX_LIFE_SEC` (default 300) ahead, or a member BROWN has
-not sent yet. Scanning needs a connection, like wallet cards and vouchers.
+```json
+{ "code": "LOKPOS-M1.Xc1…", "member": { "memberId": "B123", "name": "Sokha", "phone": "012 345 678", "type": "STAFF" } }
+```
 
-`BROWN_QR_SECRET` is shared with BROWN's developers only (at least 32 random characters: `openssl rand -hex 32`),
-set in `deploy/.env`, and never put in the app. While it is empty, BROWN QR codes are refused.
-Changing it makes every app's codes fail until BROWN's server hands out new member keys. `test/brown-members.mjs` shows how to sign.
+- `code` with or without the `LOKPOS-M1.` prefix. `member` is the same as `PUT /brown/members/:memberId` plus
+  `memberId`: the member is created, linked by phone or updated first, then put on the till's sale.
+- Reply 200: `{ "status": "LINKED", "action": "updated", "store": { "code": "PP01", "name": "…", "outletId": "…" }, "member": { …as GET above } }`
+  so the app can show "Linked at BROWN BKK" with the points.
+- 400 not a LOK POS QR (or a bad member / unknown type: the code stays usable), 403 a key for another store,
+  404 unknown code, 409 already used, 410 expired or cancelled by the cashier.
+
+Nothing secret is in the QR: a code does nothing until BROWN's server sends a member with its API key. The till
+asks `GET /member-links/:id` every 2 seconds (staff login; `POST /member-links { storeId }` makes a code,
+`DELETE /member-links/:id` cancels). These till routes are outside `/brown/` because `/api/v1/brown/*` goes to
+brown-engine, which only takes API keys.
 
 ### Webhooks
 

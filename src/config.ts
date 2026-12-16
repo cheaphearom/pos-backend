@@ -100,13 +100,8 @@ if (chaosConfig.enabled && config.nodeEnv === 'production') {
 export const brownConfig = {
   menuUrl: process.env.BROWN_MENU_API_URL ?? 'https://dev.brown.com.kh/Client_API/V7/brown_pos_menu_listing/',
   timeoutMs: num(process.env.BROWN_TIMEOUT_MS, 30_000),
+  /** How long the "Scan with BROWN App" QR on the customer display works (seconds) */
+  memberLinkSec: num(process.env.BROWN_MEMBER_LINK_SEC, 120),
   /** BROWN store list (Stores page > Sync stores). Reachable from the POS server. */
-  /**
-   * Secret shared with BROWN for the signed member QR in the BROWN app (BRN1.<member id>.<expiry>.<signature>).
-   * Empty: BROWN member QR codes are refused at the till.
-   */
-  qrSecret: process.env.BROWN_QR_SECRET ?? '',
-  /** The longest a BROWN member QR may be valid for (seconds); the app makes a new one every minute */
-  qrMaxLifeSec: num(process.env.BROWN_QR_MAX_LIFE_SEC, 300),
   storesUrl: process.env.BROWN_STORES_API_URL ?? 'https://dev.brown.com.kh/Client_API/V7/brownpos_stores_sync/',
 };
