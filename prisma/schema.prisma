@@ -1964,3 +1964,21 @@ model CategoryPhoto {
   @@id([categoryId, slot])
   @@map("category_photos")
 }
+
+/// "Scan with BROWN App" QR on the customer display: the till makes one, the customer scans it in the BROWN app,
+/// BROWN's server sends the member with the code, and the till puts that member on the sale.
+model BrownMemberLink {
+  id         String    @id @default(uuid()) @db.Uuid
+  code       String    @unique @db.VarChar(40)
+  storeId    String    @map("store_id") @db.Uuid
+  userId     String?   @map("user_id") @db.Uuid
+  /// WAITING, LINKED or CANCELLED (expired = WAITING past expires_at)
+  status     String    @default("WAITING") @db.VarChar(10)
+  customerId String?   @map("customer_id") @db.Uuid
+  expiresAt  DateTime  @map("expires_at")
+  linkedAt   DateTime? @map("linked_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("brown_member_links")
+}

@@ -9,8 +9,8 @@
  *                                  else creates one.
  *   GET /brown/members/:memberId   Points, their value, wallet money and member type, for the app.
  *
- * At the till the customer shows the signed member QR from the BROWN app (see brown-qr.ts); the POS checks it and
- * finds the member by BROWN member id.
+ * At the till the customer scans the QR on the customer display with the BROWN app; BROWN's server then sends the
+ * member to the POS (see brown-member-links.ts).
  */
 import { BadRequestException, Body, ConflictException, Controller, Get, Injectable, NotFoundException, Param, Put } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
@@ -78,7 +78,7 @@ export class BrownMembersService {
     if (!BROWN_MEMBER_ID.test(memberId)) throw new BadRequestException('memberId: letters, digits, _ or -, up to 40');
   }
 
-  /** The member with this BROWN member id (the till's QR scan and the app) */
+  /** The member with this BROWN member id (the app) */
   async byMemberId(memberId: string) {
     this.checkId(memberId);
     const c = await this.prisma.customer.findUnique({ where: { brownMemberId: memberId }, select: MEMBER_SELECT });
