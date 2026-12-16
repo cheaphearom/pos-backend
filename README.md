@@ -548,24 +548,37 @@ because one key carries every outlet's checkouts and orders. Tills keep `RATE_LI
 
 **Checkout: `POST /api/v1/brown/quote`**
 
-BROWN calls this while the customer is at checkout, to show the subtotal, promotions and total before payment.
-Nothing is saved. The body is the order's `outletId` (or `storeCode`), `serviceType` and `items`, as below, and
-optionally `customer` (`phone` and/or `type`, for member-type promotions).
+BROWN calls this while the customer is at checkout, to show the item lines, the bill's discounts and the total before
+payment. The POS **saves the checkout** and answers with its own **`orderNo`** (e.g. `BRN-261216-K7Q3XM`), valid for
+`BROWN_CHECKOUT_MIN` minutes (default 30). Each quote is a new checkout with a new `orderNo`.
+
+Body: `outletId` (or `storeCode`), `serviceType`, `items` (as in the order below) and optionally `customer`:
+`memberId` and/or `phone` (finds the member) and `type`, a member type code such as `STAFF`, `GSTAFF`, `ISI` or `GISI`
+(member-type promotions; it wins over the member's own type).
 
 ```json
 {
+  "orderNo": "BRN-261216-K7Q3XM", "expiresAt": "2026-12-16T09:30:00.000Z",
   "store": { "code": "PP01", "name": "Phnom Penh - Central", "outletId": "820161780837506397" },
-  "currency": "USD",
+  "serviceType": "pickup", "currency": "USD",
   "lines": [
-    { "sku": "1001", "name": "Iced Latte", "quantity": 2, "unitPrice": 3.3, "options": ["L", "Less Sweet-50%"],
-      "promotion": { "name": "App weekend 20%", "discount": 1.32 }, "total": 5.28 }
+    { "lineNo": 1, "sku": "1001", "name": "Iced Latte", "quantity": 2, "unitPrice": 3.3, "options": ["L", "Less Sweet-50%"],
+      "amount": 6.6, "discount": 1.32, "net": 5.28, "promotion": { "name": "Staff 20%", "discount": 1.32 },
+      "tax": 0.53, "total": 5.81 }
   ],
-  "subtotal": 6.6, "discountTotal": 1.32, "taxTotal": 0.53, "total": 5.81, "warnings": []
+  "discounts": [
+    { "type": "promotion", "name": "Staff 20%", "rule": "PERCENT_OFF 20", "memberTypes": ["STAFF"], "amount": 1.32, "lines": [1] }
+  ],
+  "subtotal": 6.6, "discountTotal": 1.32, "taxTotal": 0.53, "total": 5.81,
+  "member": true, "memberType": "STAFF", "warnings": []
 }
 ```
 
-The order sent after payment is priced the same way, so `total` from the quote gives `priceMatches: true`.
-`422` for the same reasons as an order.
+- Each line: `amount` (unit price × quantity) − `discount` = `net`, + `tax` = `total`.
+- `discounts`: one row per promotion on this bill, with the lines it applies to and the member types it is for
+  (empty = everyone). Empty when nothing is discounted.
+- `422` for the same reasons as an order (unknown outlet, item or size). Charge the customer `total`, then send the
+  order with this `orderNo`.
 
 **Promotions for the BROWN App** are set up in the POS (Marketing → Promotions). Each promotion has **Sold on**:
 *POS tills* (the tills and the store's own online orders) and/or *BROWN App*. Only promotions with *BROWN App* ticked
@@ -573,9 +586,12 @@ apply to quotes and orders from BROWN; promotions made before this setting are t
 
 **Order: `POST /api/v1/brown/orders`**
 
+Send after payment, with the checkout's `orderNo` and `total`. The store, service type and items may be left out
+(the checkout has them); if sent they must be the checkout's.
+
 ```json
 {
-  "orderNo": "B2412140001",
+  "orderNo": "BRN-261216-K7Q3XM",
   "outletId": "820161780837506397",
   "serviceType": "pickup",
   "items": [
@@ -592,10 +608,16 @@ apply to quotes and orders from BROWN; promotions made before this setting are t
 - `customer.type`: optional member type code (e.g. `STAFF`) for member-type promotions; see Member types.
 - `options`: option and add-on names as on the BROWN menu; `"Group: Option"` picks one group. An option the POS does
   not know is kept as a note on the line and listed in `warnings`.
-- `total`: what the customer paid. The sale records the POS App price; when they differ the order is still taken,
-  `priceMatches` is `false` and the sale note says the app total (sync the BROWN menu to fix prices).
-- Answer `200`: `{ orderNo, saleId, receiptNo, queueNo, status, total, priceMatches, appTotal, member, warnings, repeated }`.
-  Sending the same `orderNo` again returns the same sale with `repeated: true`, so BROWN can retry safely.
+- `total`: what the customer paid. It must equal the checkout `total`.
+- Refused, and nothing is made: **`404`** no checkout with this `orderNo` (call `/brown/quote` first), **`410`** the
+  checkout expired (call `/brown/quote` again), **`409`** the total, store, service type or items are not the checkout's
+  (the message says which; the checkout can still be ordered correctly).
+- Items match when the same item, quantity, size and options are sent, in any order; notes may differ.
+- The sale is recorded at the POS App price at that moment. If it moved since checkout (a promotion just ended), the
+  order is still taken, `priceMatches` is `false` and `warnings` says both amounts.
+- Answer `200`: `{ orderNo, saleId, receiptNo, queueNo, status, total, priceMatches, appTotal, checkoutTotal, member,
+  warnings, repeated }`. Sending the same `orderNo` again returns the same sale with `repeated: true`, so BROWN can
+  retry safely.
 - `422` when the order cannot be made: unknown outlet or item id, an item no longer sold, or a required choice
   missing. The message says which. `403` for a key without `brown:orders`.
 

@@ -38,20 +38,30 @@ const order = (no, extra = {}) => ({
   items: [{ sku: 'CF-001', quantity: 2, size: 'Large', options: ['50%', 'Extra shot', 'Rainbow sprinkles'], note: 'hot' }],
   ...extra,
 });
+// The app's flow: checkout (POS gives the orderNo) then the paid order with that orderNo and the checkout total
+const cartOnly = ({ orderNo, total, paymentMethod, paymentRef, pickupTime, note, ...cart }) => cart;
+async function place(body, { total } = {}) {
+  const q = await call('POST', '/brown/quote', { key, body: cartOnly(body) });
+  if (q.s !== 200) return q;
+  const o = await call('POST', '/brown/orders', { key, body: { ...body, orderNo: q.j.orderNo, total: total ?? q.j.total } });
+  return Object.assign(o, { no: q.j.orderNo, q });
+}
 
 // access
 ok((await call('POST', '/brown/orders', { key: other.j.key, body: order(`E2E-${run}-X`) })).s === 403, 'a key without brown:orders is refused');
 ok((await call('POST', '/brown/orders', { token: cashier, body: order(`E2E-${run}-X`) })).s === 403, 'a cashier login is refused');
 ok((await call('POST', '/brown/orders', { key, body: order('bad no!') })).s === 400, 'a bad order number is refused');
 
-// first order: total differs from the POS App price
+// first order: checkout, then the paid order
 const before = (await call('GET', '/customers?search=012345678', { token: admin })).j;
 const cust = (before.data ?? before)[0];
-const no1 = `E2E-${run}-1`;
-const a = await call('POST', '/brown/orders', { key, body: order(no1) });
+const a = await place(order());
+const no1 = a.no;
+const mins = (new Date(a.q.j.expiresAt).getTime() - Date.now()) / 60000;
+ok(/^BRN-\d{6}-[A-HJ-NP-Z2-9]{6}$/.test(no1 ?? '') && mins > 28 && mins <= 30.1, `checkout gives a POS orderNo ${no1}, valid 30 minutes`);
 ok(a.s === 200 && a.j.saleId && a.j.store.code === 'PP01', `order ${no1} becomes a sale in PP01 (receipt ${a.j.receiptNo})`);
 ok(a.j.status === 'received' && !!a.j.queueNo, `café store: status "received" with queue number ${a.j.queueNo}`);
-ok(a.j.priceMatches === false && a.j.warnings.some((w) => /differs from the POS App price/.test(w)), 'a different app total is accepted and flagged');
+ok(a.j.priceMatches === true && Math.abs(a.j.checkoutTotal - a.q.j.total) < 0.005 && Math.abs(a.j.total - a.q.j.total) < 0.005, 'the order is charged the checkout total');
 ok(a.j.warnings.some((w) => /Rainbow sprinkles/.test(w)), 'an option the POS does not know is kept as a note and reported');
 ok(a.j.member === true, 'customer phone matches a member');
 
@@ -59,7 +69,7 @@ const sale = (await call('GET', `/sales/${a.j.saleId}`, { token: admin })).j;
 const line = sale.items?.[0];
 ok(sale.channel === 'BROWN' && sale.orderType === 'PICKUP', 'sale has channel BROWN and order type PICKUP');
 ok(sale.payments?.[0]?.method === 'E_WALLET' && /BROWN .*ABA TX123/.test(sale.payments[0].reference ?? ''), 'paid as e-wallet with the BROWN order number and payment reference');
-ok(/BROWN App #/.test(sale.note ?? '') && /pickup 09:30/.test(sale.note) && /app total 0\.01/.test(sale.note), 'sale note has the order number, pickup time and the app total');
+ok(new RegExp(`BROWN App #${no1}`).test(sale.note ?? '') && /pickup 09:30/.test(sale.note), 'sale note has the order number and pickup time');
 ok(Number(line?.quantity) === 2, 'line quantity 2');
 const mods = JSON.stringify(line?.modifiers ?? line?.options ?? '');
 ok(/Large/.test(mods) && /50%/.test(mods) && /Extra shot/.test(mods), 'size Large, 50% sugar and Extra shot are on the line');
@@ -68,13 +78,37 @@ const after = (await call('GET', '/customers?search=012345678', { token: admin }
 ok(((after.data ?? after)[0]?.points ?? 0) > (cust?.points ?? 0), 'the member earned points');
 
 // the same order again: same sale
-const again = await call('POST', '/brown/orders', { key, body: order(no1) });
+const again = await call('POST', '/brown/orders', { key, body: order(no1, { total: a.j.total }) });
 ok(again.s === 200 && again.j.repeated === true && again.j.saleId === a.j.saleId, 'sending the same orderNo again returns the same sale');
 
-// a correct total
-const no2 = `E2E-${run}-2`;
-const b = await call('POST', '/brown/orders', { key, body: order(no2, { total: a.j.total, serviceType: 'delivery', items: order('x').items }) });
-ok(b.s === 200 && b.j.priceMatches === true, `matching total: no price warning (${b.j.total})`);
+// delivery; and the order may send only orderNo and total (the checkout has the cart)
+const qb = await call('POST', '/brown/quote', { key, body: cartOnly(order(undefined, { serviceType: 'delivery' })) });
+const no2 = qb.j.orderNo;
+const b = await call('POST', '/brown/orders', { key, body: { orderNo: no2, total: qb.j.total, paymentMethod: 'ABA' } });
+ok(b.s === 200 && b.j.priceMatches === true && Math.abs(b.j.total - qb.j.total) < 0.005, `an order with only orderNo and total uses the checkout's cart (${b.j.total})`);
+
+// the order must match its checkout
+const qm = await call('POST', '/brown/quote', { key, body: cartOnly(order()) });
+const mm = (extra) => call('POST', '/brown/orders', { key, body: { ...order(qm.j.orderNo), total: qm.j.total, ...extra } });
+const r404 = await call('POST', '/brown/orders', { key, body: order('BRN-000000-AAAAAA', { total: 1 }) });
+ok(r404.s === 404 && /brown\/quote/.test(r404.j.message), `an orderNo without a checkout: 404 (${r404.j.message})`);
+const rTot = await mm({ total: qm.j.total + 1 });
+ok(rTot.s === 409 && /checkout: /.test(rTot.j.message), `a total different from the checkout: 409 (${rTot.j.message})`);
+const rItems = await mm({ items: [{ ...order().items[0], quantity: 3 }] });
+ok(rItems.s === 409 && /items/.test(rItems.j.message), 'items different from the checkout: 409');
+ok((await mm({ storeCode: 'PP02', outletId: undefined })).s === 409, 'another store than the checkout: 409');
+ok((await mm({ serviceType: 'delivery' })).s === 409, 'another service type than the checkout: 409');
+const same = await mm({ items: [{ ...order().items[0], options: ['Rainbow sprinkles', 'Extra shot', '50%'], size: 'l', note: 'other note' }] });
+ok(same.s === 200 && same.j.repeated === false, 'the same items in another order, size l and another note: accepted after the refusals');
+try {
+  const { PrismaClient } = await import('@prisma/client');
+  const db = new PrismaClient();
+  const qx = await call('POST', '/brown/quote', { key, body: cartOnly(order()) });
+  await db.brownCheckout.update({ where: { orderNo: qx.j.orderNo }, data: { expiresAt: new Date(Date.now() - 1000) } });
+  const rx = await call('POST', '/brown/orders', { key, body: order(qx.j.orderNo, { total: qx.j.total }) });
+  ok(rx.s === 410 && /expired/.test(rx.j.message), `an expired checkout: 410 (${rx.j.message})`);
+  await db.$disconnect();
+} catch (e) { ok(false, `expired checkout check could not run: ${e.message}`); }
 ok((await call('GET', `/sales/${b.j.saleId}`, { token: admin })).j.orderType === 'DELIVERY', 'serviceType delivery → order type DELIVERY');
 
 // status
@@ -96,11 +130,11 @@ const states = evs.map((x) => x.status);
 ok(['received', 'preparing', 'ready', 'collected'].every((s) => states.includes(s)), `order.status webhooks queued: ${[...new Set(states)].join(', ')}`);
 
 // errors that need a person on the POS side
-const bad1 = await call('POST', '/brown/orders', { key, body: order(`E2E-${run}-3`, { items: [{ sku: 'NO-SUCH', quantity: 1 }] }) });
+const bad1 = await place(order(undefined, { items: [{ sku: 'NO-SUCH', quantity: 1 }] }));
 ok(bad1.s === 422 && /NO-SUCH/.test(bad1.j.message), 'unknown BROWN item id: 422 with the id');
-const bad2 = await call('POST', '/brown/orders', { key, body: order(`E2E-${run}-4`, { outletId: 'NOT-AN-OUTLET' }) });
+const bad2 = await place(order(undefined, { outletId: 'NOT-AN-OUTLET' }));
 ok(bad2.s === 422 && /outlet id/.test(bad2.j.message), 'unknown outlet: 422');
-const byCode = await call('POST', '/brown/orders', { key, body: order(`E2E-${run}-5`, { outletId: undefined, storeCode: 'pp01' }) });
+const byCode = await place(order(undefined, { outletId: undefined, storeCode: 'pp01' }));
 ok(byCode.s === 200 && byCode.j.store.code === 'PP01', 'storeCode works instead of outletId');
 
 // checkout quote: prices like the order, nothing saved
@@ -139,17 +173,24 @@ ok(brownPromo.onTill === false && brownPromo.onBrown === true, 'a promotion can 
 const q2 = await call('POST', '/brown/quote', { key, body: qBody });
 ok(q2.j.total < q1.j.total - 0.005 && q2.j.discountTotal > 0, `a BROWN App promotion lowers the quote (${q1.j.total} → ${q2.j.total})`);
 ok(q2.j.lines[0].promotion?.name === brownPromo.name, 'the quote line names the promotion');
+const l0 = q2.j.lines[0];
+ok(l0.lineNo === 1 && Math.abs(l0.amount - l0.unitPrice * l0.quantity) < 0.005 && Math.abs(l0.discount - l0.promotion.discount) < 0.005 && Math.abs(l0.net - (l0.amount - l0.discount)) < 0.005 && Math.abs(l0.total - (l0.net + l0.tax)) < 0.005,
+  `the item line has amount - discount = net, + tax = total (${l0.amount} - ${l0.discount} = ${l0.net}, + ${l0.tax} = ${l0.total})`);
+const dl = q2.j.discounts ?? [];
+ok(dl.length === 1 && dl[0].name === brownPromo.name && dl[0].type === 'promotion' && JSON.stringify(dl[0].lines) === '[1]' && Math.abs(dl[0].amount - q2.j.discountTotal) < 0.005,
+  `the bill's discount list has the promotion, its amount and lines (${JSON.stringify(dl)})`);
+ok(Array.isArray(q0.j.discounts) && q0.j.discounts.length === 0, 'no promotion: an empty discount list');
 const act = (await call('GET', `/promotions/active?storeId=${pp01.id}`, { token: cashier })).j.promotions ?? [];
 ok(act.some((x) => x.id === tillPromo.id) && !act.some((x) => x.id === brownPromo.id), 'the tills get the tills-only promotion, not the BROWN-only one');
-const pOrder = await call('POST', '/brown/orders', { key, body: order(`E2E-${run}-P`, { total: q2.j.total, items: qBody.items }) });
+const pOrder = await call('POST', '/brown/orders', { key, body: order(q2.j.orderNo, { total: q2.j.total, items: qBody.items }) });
 ok(pOrder.s === 200 && pOrder.j.priceMatches === true && Math.abs(pOrder.j.total - q2.j.total) < 0.005, 'an order at the quoted total is charged the same, promotion included');
 ok((await call('POST', '/promotions', { token: admin, body: { name: 'E2E nowhere', type: 'PERCENT_OFF', value: 5, allProducts: true, onTill: false, onBrown: false } })).s === 400, 'a promotion sold nowhere is refused');
 await call('DELETE', `/promotions/${tillPromo.id}`, { token: admin });
 await call('DELETE', `/promotions/${brownPromo.id}`, { token: admin });
 
 // status updates from BROWN
-const no6 = `E2E-${run}-6`;
-const c6 = await call('POST', '/brown/orders', { key, body: order(no6) });
+const c6 = await place(order());
+const no6 = c6.no;
 const cx = await call('POST', `/brown/orders/${no6}/status`, { key, body: { status: 'cancelled', reason: 'customer changed mind' } });
 ok(cx.s === 200 && cx.j.status === 'cancelled' && cx.j.changed === true, 'cancelled before the barista starts: 200, cancelled');
 const s6 = (await call('GET', `/sales/${c6.j.saleId}`, { token: admin })).j;

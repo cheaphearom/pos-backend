@@ -107,7 +107,8 @@ const q2 = await call('POST', '/brown/quote', { key: k.key, body: qb({ type: 'NO
 ok(q2.s === 200 && q2.j.total === q0.j.total && q2.j.warnings.some((w) => /NOPE/.test(w)), 'an unknown type is ignored with a warning');
 const q3 = await call('POST', '/brown/quote', { key: k.key, body: qb({ phone }) });
 ok(q3.j.member === true && q3.j.memberType === 'STAFF' && q3.j.total === q0.j.total, 'a member found by phone is priced as their own type (STAFF: no GSTAFF deal)');
-const ord = await call('POST', '/brown/orders', { key: k.key, body: { ...qb({ name: 'E2E', phone, type: 'GSTAFF' }), orderNo: `E2E-MT-${run}`, total: q1.j.total } });
+const qo = await call('POST', '/brown/quote', { key: k.key, body: qb({ name: 'E2E', phone, type: 'GSTAFF' }) });
+const ord = await call('POST', '/brown/orders', { key: k.key, body: { ...qb({ name: 'E2E', phone, type: 'GSTAFF' }), orderNo: qo.j.orderNo, total: qo.j.total } });
 ok(ord.s === 200 && ord.j.priceMatches === true && ord.j.memberType === 'GSTAFF', 'an order with type GSTAFF is charged the GSTAFF price');
 ok((await call('GET', `/customers/${m1.id}`, { token: admin })).j.type?.code === 'GSTAFF', 'BROWN\'s type is saved on the member');
 

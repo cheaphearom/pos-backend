@@ -1967,6 +1967,31 @@ model CategoryPhoto {
 
 /// "Scan with BROWN App" QR on the customer display: the till makes one, the customer scans it in the BROWN app,
 /// BROWN's server sends the member with the code, and the till puts that member on the sale.
+/// A BROWN App checkout priced by /brown/quote. Its POS-made orderNo must be used by /brown/orders, with the same
+/// items and total, before expires_at.
+model BrownCheckout {
+  id          String    @id @default(uuid()) @db.Uuid
+  orderNo     String    @unique @map("order_no") @db.VarChar(40)
+  storeId     String    @map("store_id") @db.Uuid
+  serviceType String    @map("service_type") @db.VarChar(12)
+  /// The cart as BROWN sent it (sku, quantity, size, options, note)
+  items       Json
+  /// customer as BROWN sent it (memberId, name, phone, type)
+  customer    Json?
+  total       Decimal   @db.Decimal(14, 2)
+  /// The answer BROWN was given
+  quote       Json
+  /// OPEN or ORDERED (expired = OPEN past expires_at)
+  status      String    @default("OPEN") @db.VarChar(10)
+  saleId      String?   @map("sale_id") @db.Uuid
+  expiresAt   DateTime  @map("expires_at")
+  orderedAt   DateTime? @map("ordered_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("brown_checkouts")
+}
+
 model BrownMemberLink {
   id         String    @id @default(uuid()) @db.Uuid
   code       String    @unique @db.VarChar(40)

@@ -102,6 +102,8 @@ export const brownConfig = {
   timeoutMs: num(process.env.BROWN_TIMEOUT_MS, 30_000),
   /** How long the "Scan with BROWN App" QR on the customer display works (seconds) */
   memberLinkSec: num(process.env.BROWN_MEMBER_LINK_SEC, 120),
+  /** Minutes a /brown/quote checkout can be ordered with /brown/orders */
+  checkoutMinutes: num(process.env.BROWN_CHECKOUT_MIN, 30),
   /** BROWN store list (Stores page > Sync stores). Reachable from the POS server. */
   storesUrl: process.env.BROWN_STORES_API_URL ?? 'https://dev.brown.com.kh/Client_API/V7/brownpos_stores_sync/',
 };
