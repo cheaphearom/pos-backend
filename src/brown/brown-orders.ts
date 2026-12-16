@@ -158,6 +158,17 @@ const SALE_VIEW = {
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 
+/** BROWN sizes (size_name S/M/L or fcode 1/2/3) and the names a store may have given its sizes */
+const SIZE_ALIASES: string[][] = [
+  ['s', 'small', '1'],
+  ['m', 'medium', 'regular', '2'],
+  ['l', 'large', '3'],
+];
+const sizeKey = (s: string) => {
+  const n = norm(s);
+  return SIZE_ALIASES.findIndex((a) => a.includes(n));
+};
+
 @Injectable()
 export class BrownOrdersService {
   private readonly log = new Logger(BrownOrdersService.name);
@@ -190,7 +201,7 @@ export class BrownOrdersService {
       where: { sku: { in: skus } },
       select: {
         id: true, sku: true, name: true, isActive: true,
-        modifierGroups: { orderBy: { sortOrder: 'asc' }, select: { group: { select: { name: true, type: true, isActive: true, options: { where: { isActive: true }, select: { id: true, name: true } } } } } },
+        modifierGroups: { orderBy: { sortOrder: 'asc' }, select: { group: { select: { id: true, name: true, type: true, isActive: true, minSelect: true, options: { where: { isActive: true }, orderBy: { sortOrder: 'asc' }, select: { id: true, name: true, groupId: true, isDefault: true } } } } } },
       },
     });
     const bySku = new Map(products.map((x) => [x.sku, x]));
@@ -214,13 +225,22 @@ export class BrownOrdersService {
           if (gName && norm(g.name) !== gName) continue;
           const o = g.options.find((x) => norm(x.name) === oName);
           if (o) return o.id;
+          // A size can also match by meaning: L = Large = 3
+          const k = g.type === 'SIZE' ? sizeKey(oName) : -1;
+          const same = k >= 0 ? g.options.find((x) => sizeKey(x.name) === k) : undefined;
+          if (same) return same.id;
         }
         return null;
       };
+      const sizeGroups = groups.filter((g) => g.type === 'SIZE');
       if (it.size?.trim()) {
         const id = find(it.size.trim(), true);
         if (id) picked.push(id);
-        else unknown.push(`size ${it.size.trim()}`);
+        else if (sizeGroups.length) {
+          // Without a size the sale cannot be priced: say which sizes this item has
+          const names = sizeGroups.flatMap((g) => g.options.map((o) => o.name)).join(', ');
+          throw new UnprocessableEntityException(`Line ${n + 1} ${prod.name} (${prod.sku}): size "${it.size.trim()}" is not on the POS menu. Sizes: ${names}`);
+        } else unknown.push(`size ${it.size.trim()}`);
       }
       for (const o of it.options ?? []) {
         if (!o.trim()) continue;
@@ -229,6 +249,16 @@ export class BrownOrdersService {
         else if (!id) unknown.push(o.trim());
       }
       if (unknown.length) warnings.push(`Line ${n + 1} ${prod.name}: not on the POS menu, kept as a note: ${unknown.join(', ')}`);
+      // A required choice the app did not send (or sent with another name): use the store's default so a paid order is never refused
+      for (const g of groups) {
+        if (g.minSelect < 1 || !g.options.length) continue;
+        const have = g.options.filter((o) => picked.includes(o.id)).length;
+        if (have >= g.minSelect) continue;
+        const fill = [...g.options.filter((o) => o.isDefault), ...g.options.filter((o) => !o.isDefault)]
+          .filter((o) => !picked.includes(o.id)).slice(0, g.minSelect - have);
+        picked.push(...fill.map((o) => o.id));
+        warnings.push(`Line ${n + 1} ${prod.name}: no ${g.name} chosen in the app, used ${fill.map((o) => o.name).join(', ')}`);
+      }
       const note = [it.note?.trim(), unknown.length ? `BROWN: ${unknown.join(', ')}` : ''].filter(Boolean).join(' · ').slice(0, 200);
       return { productId: prod.id, quantity: it.quantity, modifiers: picked, ...(note && { note }) };
     });

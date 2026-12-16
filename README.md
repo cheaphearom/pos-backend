@@ -536,6 +536,12 @@ for a member with the same phone, and counts in reports with channel `BROWN`.
    it to one store. BROWN sends it as `X-API-Key: pos_...`.
 2. Each store's **BROWN outlet id** (idoutlet) is set in Stores, the same field the menu sync uses.
 3. Items are found by their **BROWN item id** (the product SKU written by the menu sync), options by name.
+   - **Size:** BROWN's `S` / `M` / `L` (or size code `1` / `2` / `3`) also matches a POS size named Small / Medium (or
+     Regular) / Large. A size the item does not have is refused with 422 and the item's sizes, so checkout fails
+     before the customer pays.
+   - **Required choices** (e.g. Sugar) that the app did not send, or sent with a name the POS does not have, get the
+     store's default option (else the first one), with a warning; the app's own text is kept on the ticket. A paid
+     order is never refused for a missing choice.
 
 All `/brown/*` calls have their own rate limit, `BROWN_RATE_LIMIT_PER_MINUTE` (default 3000 per minute for each call),
 because one key carries every outlet's checkouts and orders. Tills keep `RATE_LIMIT_PER_MINUTE`.
