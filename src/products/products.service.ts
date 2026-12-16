@@ -7,7 +7,9 @@ import { assertStoreAccess, Principal } from '../common/principal';
 import { PrismaService } from '../prisma/prisma.service';
 import { PriceHistoryService, PriceMeta } from '../prices/price-history.module';
 import { writePartnerPrices } from '../partners/partner-pricing';
-import { GroupPricingService } from '../store-groups/group-pricing.service';
+import { GroupPricingService, listPriceGroups, priceGroupHead, resolvePriceGroups } from '../store-groups/group-pricing.service';
+
+const NONE = '00000000-0000-0000-0000-000000000000';
 import { BulkPriceDto, CreateProductDto, ProductQueryDto, SetPointsDto, SetSizePricesDto, UpdateProductDto } from './products.dto';
 
 
@@ -58,18 +60,15 @@ export class ProductsService {
   }
 
   /**
-   * Full price of each size: the normal one, and in each store group (the group's price, or the normal price, plus
-   * the size's extra). Null = the group does not offer that size.
+   * Full price of each size: the normal one, and in each price group (its price, or the normal price, plus the
+   * size's extra). Null = the price group does not offer that size. groupId is the price group's id.
    */
   async sizePrices(id: string) {
     const product = await this.prisma.product.findUniqueOrThrow({ where: { id }, select: { sellPrice: true } });
     const group = await this.sizeGroup(id);
     if (!group || !group.options.length) return { groupId: null, sizes: [], normal: {}, groups: [] };
-    const [groups, prices, rows] = await Promise.all([
-      this.prisma.storeGroup.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }),
-      this.prisma.groupPrice.findMany({ where: { productId: id }, select: { groupId: true, price: true } }),
-      this.prisma.groupOption.findMany({ where: { productId: id, option: { groupId: group.id } }, select: { groupId: true, optionId: true, priceDelta: true } }),
-    ]);
+    const groups = await listPriceGroups(this.prisma, id);
+    const sizeIds = new Set(group.options.map((o) => o.id));
     const round = (n: number) => Math.round(n * 100) / 100;
     const sell = Number(product.sellPrice);
     return {
@@ -77,11 +76,11 @@ export class ProductsService {
       sizes: group.options.map((o) => ({ id: o.id, name: o.name })),
       normal: Object.fromEntries(group.options.map((o) => [o.id, round(sell + Number(o.priceDelta))])) as Record<string, number | null>,
       groups: groups.map((g) => {
-        const own = rows.filter((r) => r.groupId === g.id);
-        const p = prices.find((x) => x.groupId === g.id);
+        const own = g.options.filter((r) => sizeIds.has(r.optionId));
+        const p = g.prices[0];
         const base = p ? Number(p.price) : sell;
         return {
-          groupId: g.id, name: g.name,
+          ...priceGroupHead(g),
           prices: Object.fromEntries(group.options.map((o) => {
             const r = own.find((x) => x.optionId === o.id);
             return [o.id, own.length ? (r ? round(base + Number(r.priceDelta)) : null) : round(base + Number(o.priceDelta))];
@@ -100,8 +99,10 @@ export class ProductsService {
     const group = await this.sizeGroup(id);
     if (!group) throw new BadRequestException(`${product.name} has no Size option group`);
     const sizeIds = new Set(group.options.map((o) => o.id));
-    const known = await this.prisma.storeGroup.count({ where: { id: { in: dto.groups.map((g) => g.groupId) } } });
-    if (known !== new Set(dto.groups.map((g) => g.groupId)).size) throw new BadRequestException('Store group not found');
+    // groupId: a price group, or a store group (its price group)
+    const ids = [...new Set(dto.groups.map((g) => g.groupId))];
+    const [pgs, sgs] = await Promise.all([this.prisma.priceGroup.count({ where: { id: { in: ids } } }), this.prisma.storeGroup.count({ where: { id: { in: ids } } })]);
+    if (pgs + sgs !== ids.length) throw new BadRequestException('Price group not found');
     for (const s of dto.groups) {
       if (s.prices.some((p) => !sizeIds.has(p.optionId))) throw new BadRequestException('Unknown size for this product');
       if (!s.prices.some((p) => p.price !== null)) throw new BadRequestException('Give at least one size price for each group');
@@ -110,19 +111,26 @@ export class ProductsService {
     return this.sizePrices(id);
   }
 
-  /** Saves full size prices for some store groups (smallest = the group's price, others as differences). Inside a transaction. */
+  /**
+   * Saves full size prices for some price groups (smallest = the group's price, others as differences). groupId: a
+   * price group, or a store group (its price group). Inside a transaction.
+   */
   async writeSizePrices(tx: Prisma.TransactionClient, id: string, sellPrice: number, group: { id: string; options: { id: string; isDefault: boolean }[] }, groups: { groupId: string; prices: { optionId: string; price: number | null }[] }[]) {
+    const pgOf = await resolvePriceGroups(tx, groups.map((g) => g.groupId));
+    if (groups.some((g) => !pgOf.has(g.groupId))) throw new BadRequestException('Price group not found');
+    groups = groups.map((g) => ({ ...g, groupId: pgOf.get(g.groupId)! }));
     for (const g of groups) {
+      const priceGroupId = g.groupId;
       const priced = g.prices.filter((p): p is { optionId: string; price: number } => p.price !== null);
       const base = Math.min(...priced.map((p) => p.price));
-      if (Math.abs(base - sellPrice) < 0.005) await tx.groupPrice.deleteMany({ where: { groupId: g.groupId, productId: id } });
-      else await tx.groupPrice.upsert({ where: { groupId_productId: { groupId: g.groupId, productId: id } }, create: { groupId: g.groupId, productId: id, price: base }, update: { price: base } });
-      const before = await tx.groupOption.findMany({ where: { productId: id, groupId: g.groupId, option: { groupId: group.id } }, select: { optionId: true, isDefault: true } });
+      if (Math.abs(base - sellPrice) < 0.005) await tx.groupPrice.deleteMany({ where: { priceGroupId, productId: id } });
+      else await tx.groupPrice.upsert({ where: { priceGroupId_productId: { priceGroupId, productId: id } }, create: { priceGroupId, productId: id, price: base }, update: { price: base } });
+      const before = await tx.groupOption.findMany({ where: { productId: id, priceGroupId, option: { groupId: group.id } }, select: { optionId: true, isDefault: true } });
       const wasDefault = before.find((b) => b.isDefault)?.optionId;
       const defaultId = priced.some((p) => p.optionId === wasDefault) ? wasDefault : (group.options.find((o) => o.isDefault && priced.some((p) => p.optionId === o.id))?.id ?? priced[0].optionId);
-      await tx.groupOption.deleteMany({ where: { productId: id, groupId: g.groupId, option: { groupId: group.id } } });
+      await tx.groupOption.deleteMany({ where: { productId: id, priceGroupId, option: { groupId: group.id } } });
       await tx.groupOption.createMany({
-        data: priced.map((p) => ({ productId: id, groupId: g.groupId, optionId: p.optionId, priceDelta: Math.round((p.price - base) * 100) / 100, isDefault: p.optionId === defaultId })),
+        data: priced.map((p) => ({ productId: id, priceGroupId, optionId: p.optionId, priceDelta: Math.round((p.price - base) * 100) / 100, isDefault: p.optionId === defaultId })),
       });
     }
     await this.pricing.syncGroup(tx, groups.map((g) => g.groupId), [id]);
@@ -142,15 +150,17 @@ export class ProductsService {
       dto = { ...dto, scope: 'GROUP', groupId: st.groupId };
     }
     if (dto.scope === 'PARTNER') return this.bulkPartnerPrice(dto, apply, meta);
-    if (dto.scope === 'GROUP' && !dto.groupId) throw new BadRequestException('Choose the store group');
-    const groups = await this.prisma.storeGroup.findMany({
-      where: dto.scope === 'GROUP' ? { id: dto.groupId } : {}, orderBy: { name: 'asc' },
-      select: { id: true, name: true, stores: { select: { id: true } } },
-    });
-    if (dto.scope === 'GROUP' && !groups.length) throw new BadRequestException('Store group not found');
+    if (dto.scope === 'GROUP' && !dto.groupId) throw new BadRequestException('Choose the price group');
+    // GROUP: a price group (older schedules: a store group, i.e. its price group)
+    const onlyPg = dto.scope === 'GROUP' ? (await resolvePriceGroups(this.prisma, [dto.groupId!], false)).get(dto.groupId!) : undefined;
+    if (dto.scope === 'GROUP' && !onlyPg) throw new BadRequestException('Price group not found');
+    const groups = (await this.prisma.priceGroup.findMany({
+      where: dto.scope === 'GROUP' ? { id: onlyPg } : {}, orderBy: [{ kind: 'asc' }, { name: 'asc' }],
+      select: { id: true, name: true, kind: true, storeGroup: { select: { stores: { select: { id: true } } } } },
+    })).map((g) => ({ id: g.id, name: g.name, app: g.kind === 'APP', stores: g.storeGroup?.stores ?? [] }));
     const products = await this.prisma.product.findMany({
       where: { id: { in: dto.productIds } },
-      select: { id: true, sku: true, name: true, sellPrice: true, isIngredient: true, inventory: { where: { isListed: true }, select: { storeId: true } }, groupPrices: { select: { groupId: true, price: true } } },
+      select: { id: true, sku: true, name: true, sellPrice: true, isIngredient: true, inventory: { where: { isListed: true }, select: { storeId: true } }, groupPrices: { select: { priceGroupId: true, price: true } } },
       orderBy: { name: 'asc' },
     });
     const f = (v: number) => changePrice(v, dto.change, dto.round);
@@ -159,8 +169,9 @@ export class ProductsService {
       const base: BulkPriceRow = { productId: prod.id, sku: prod.sku, name: prod.name, sized: false, normal: null, groups: [] };
       if (prod.isIngredient) { rows.push({ ...base, skipped: 'Ingredient: no selling price' }); continue; }
       const selling = new Set(prod.inventory.map((i) => i.storeId));
-      const gs = groups.filter((g) => g.stores.some((s) => selling.has(s.id)));
-      if (dto.scope === 'GROUP' && !gs.length) { rows.push({ ...base, skipped: 'Not sold in this group\'s stores' }); continue; }
+      // BROWN APP: every store that sells it
+      const gs = groups.filter((g) => (g.app ? selling.size > 0 : g.stores.some((s) => selling.has(s.id))));
+      if (dto.scope === 'GROUP' && !gs.length) { rows.push({ ...base, skipped: 'Not sold in this price group\'s stores' }); continue; }
       if (dto.scope === 'ALL' && !selling.size) { rows.push({ ...base, skipped: 'Not sold in any store' }); continue; }
       const oldNormal = Number(prod.sellPrice);
       const newNormal = dto.scope === 'ALL' ? f(oldNormal) : oldNormal;
@@ -182,7 +193,7 @@ export class ProductsService {
             }),
           });
         } else {
-          const ownRow = prod.groupPrices.find((x) => x.groupId === g.id);
+          const ownRow = prod.groupPrices.find((x) => x.priceGroupId === g.id);
           const own = ownRow ? Number(ownRow.price) : null;
           const before = own ?? oldNormal;
           const after = dto.scope === 'ALL' ? (own === null ? newNormal : f(own)) : f(before);
@@ -299,7 +310,7 @@ export class ProductsService {
     if (!dto.partnerId || !dto.groupId) throw new BadRequestException('Choose the delivery partner and the store group');
     const [partner, group] = await Promise.all([
       this.prisma.deliveryPartner.findUnique({ where: { id: dto.partnerId }, select: { id: true, code: true } }),
-      this.prisma.storeGroup.findUnique({ where: { id: dto.groupId }, select: { id: true, code: true, name: true, stores: { select: { id: true } } } }),
+      this.prisma.storeGroup.findUnique({ where: { id: dto.groupId }, select: { id: true, code: true, name: true, priceGroupId: true, stores: { select: { id: true } } } }),
     ]);
     if (!partner) throw new BadRequestException('Delivery partner not found');
     if (!group) throw new BadRequestException('Store group not found');
@@ -308,7 +319,7 @@ export class ProductsService {
       where: { id: { in: dto.productIds } },
       select: {
         id: true, sku: true, name: true, sellPrice: true, isIngredient: true, inventory: { where: { isListed: true }, select: { storeId: true } },
-        groupPrices: { where: { groupId: group.id }, select: { price: true } },
+        groupPrices: { where: { priceGroupId: group.priceGroupId ?? NONE }, select: { price: true } },
         partnerPrices: { where: { groupId: group.id, partnerId: partner.id }, select: { price: true } },
         partnerOptions: { where: { groupId: group.id, partnerId: partner.id }, select: { optionId: true, priceDelta: true } },
       },
@@ -333,7 +344,9 @@ export class ProductsService {
         if (own !== null && sizeRows.length) cur = Object.fromEntries(size.options.map((z) => { const r = sizeRows.find((x) => x.optionId === z.id); return [z.id, r ? roundTo(own + Number(r.priceDelta)) : null]; }));
         else {
           // walk-in sizes; a partner price without its own sizes moves them all (as the POS prices them)
-          const walk = (await this.sizePrices(prod.id)).groups.find((x) => x.groupId === group.id)?.prices ?? {};
+          const sp = await this.sizePrices(prod.id);
+          // a store group without a price group: the normal sizes
+          const walk: Record<string, number | null> = (group.priceGroupId ? sp.groups.find((x) => x.groupId === group.priceGroupId)?.prices : sp.normal) ?? {};
           cur = Object.fromEntries(Object.entries(walk).map(([k, v]) => [k, v === null ? null : roundTo(v + (own ?? walkIn) - walkIn)]));
         }
         const priced = Object.values(cur).filter((v): v is number => v !== null);

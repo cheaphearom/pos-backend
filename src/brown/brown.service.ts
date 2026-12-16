@@ -6,7 +6,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { brownConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { PriceHistoryService } from '../prices/price-history.module';
-import { GroupPricingService } from '../store-groups/group-pricing.service';
+import { GroupPricingService, resolvePriceGroups } from '../store-groups/group-pricing.service';
 import { BrownSyncDto } from './brown.dto';
 
 /** One menu item, as the POS needs it */
@@ -30,9 +30,9 @@ export interface BrownItem {
   /** S / M / L with their full price in this store, cheapest first */
   sizes: { name: string; price: number; isDefault: boolean; earn: number; redeem: number }[];
   /** Free choices, e.g. Sweetness: Less Sweet-50%, Extra Sweet-150% */
-  modifiers: { group: string; options: string[] }[];
-  /** Paid extras, e.g. Personalize: Extra Caramel Syrup +0.50 */
-  addons: { group: string; options: { name: string; price: number }[] }[];
+  modifiers: { group: string; options: { name: string; code: string | null }[] }[];
+  /** Paid extras, e.g. Personalize: Extra Caramel Syrup +0.50 (code: BROWN addon_code) */
+  addons: { group: string; options: { name: string; price: number; code: string | null }[] }[];
 }
 
 /** Name of the option group that holds the sizes */
@@ -75,32 +75,33 @@ function parseDetail(d: any): Pick<BrownItem, 'sizes' | 'modifiers' | 'addons'> 
     .map(({ order: _, ...x }) => x);
   if (sizeList.length && !sizeList.some((x) => x.isDefault)) sizeList[0].isDefault = true;
 
-  const modifiers = new Map<string, Set<string>>();
+  const code = (v: unknown) => clean(v, 40) || null;
+  const modifiers = new Map<string, Map<string, string | null>>();
   for (const g of Array.isArray(d?.modifiers) ? d.modifiers : []) {
     const name = groupName(g?.modifier_group);
     if (!name) continue;
-    const set = modifiers.get(name) ?? new Set<string>();
+    const map = modifiers.get(name) ?? new Map<string, string | null>();
     for (const o of Array.isArray(g?.modifier_options) ? g.modifier_options : []) {
       const opt = clean(o?.modifier_item, 60);
-      if (opt) set.add(opt);
+      if (opt && !map.has(opt)) map.set(opt, code(o?.modifier_code));
     }
-    if (set.size) modifiers.set(name, set);
+    if (map.size) modifiers.set(name, map);
   }
-  const addons = new Map<string, Map<string, number>>();
+  const addons = new Map<string, Map<string, { price: number; code: string | null }>>();
   for (const g of Array.isArray(d?.addons) ? d.addons : []) {
     const name = groupName(g?.addon_group) || 'Add-ons';
-    const map = addons.get(name) ?? new Map<string, number>();
+    const map = addons.get(name) ?? new Map<string, { price: number; code: string | null }>();
     for (const o of Array.isArray(g?.addon_options) ? g.addon_options : []) {
       const opt = clean(o?.addon_item, 60);
       const price = money(o?.addon_price);
-      if (opt && price !== null && !map.has(opt)) map.set(opt, price);
+      if (opt && price !== null && !map.has(opt)) map.set(opt, { price, code: code(o?.addon_code) });
     }
     if (map.size) addons.set(name, map);
   }
   return {
     sizes: sizeList,
-    modifiers: [...modifiers].map(([group, set]) => ({ group, options: [...set] })),
-    addons: [...addons].map(([group, map]) => ({ group, options: [...map].map(([name, price]) => ({ name, price })) })),
+    modifiers: [...modifiers].map(([group, map]) => ({ group, options: [...map].map(([name, c]) => ({ name, code: c })) })),
+    addons: [...addons].map(([group, map]) => ({ group, options: [...map].map(([name, o]) => ({ name, price: o.price, code: o.code })) })),
   };
 }
 
@@ -418,7 +419,7 @@ export class BrownService {
 
   private async syncMenu(storeId: string, dto: BrownSyncDto): Promise<BrownSyncResult> {
     const store = await this.prisma.store.findUniqueOrThrow({ where: { id: storeId }, select: { id: true, code: true, externalId: true, groupId: true } });
-    // prices are set per store group: BROWN's prices for this outlet become its group's prices
+    // prices are set per price group: BROWN's prices for this outlet become its store group's price group's prices
     if (!store.groupId) throw new BadRequestException(`Put ${store.code} in a store group first (Admin → Store groups): BROWN prices are saved to the store's group`);
     const storeGroupId = store.groupId;
     const brownStoreId = dto.brownStoreId?.trim() || store.externalId;
@@ -446,6 +447,8 @@ export class BrownService {
       async (tx) => {
         if (brownStoreId && brownStoreId !== store.externalId) await tx.store.update({ where: { id: storeId }, data: { externalId: brownStoreId } });
 
+        // the store group's price group (a group without one gets one)
+        const priceGroupId = (await resolvePriceGroups(tx, [storeGroupId])).get(storeGroupId)!;
         const { catId, created: categoriesCreated } = await this.syncCategories(tx, items);
         const catOf = (i: BrownItem) => catId.get(catKey(i))!;
 
@@ -483,7 +486,7 @@ export class BrownService {
         // The store sells every item; its price is saved as the store group's price when it differs from the base price
         const inv = await tx.inventory.findMany({ where: { storeId, productId: { in: products.map((p) => p.id) } }, select: { productId: true, isListed: true } });
         const invBy = new Map(inv.map((v) => [v.productId, v]));
-        const gp = await tx.groupPrice.findMany({ where: { groupId: storeGroupId, productId: { in: products.map((p) => p.id) } }, select: { productId: true, price: true } });
+        const gp = await tx.groupPrice.findMany({ where: { priceGroupId, productId: { in: products.map((p) => p.id) } }, select: { productId: true, price: true } });
         const gpBy = new Map(gp.map((g) => [g.productId, Number(g.price)]));
         let added = 0;
         let storePrices = 0;
@@ -493,9 +496,9 @@ export class BrownService {
           const override = Math.abs(Number(p.sellPrice) - i.price) < 0.005 ? null : i.price;
           if (override !== null) storePrices++;
           const had = gpBy.get(p.id) ?? null;
-          if (override === null && had !== null) await tx.groupPrice.delete({ where: { groupId_productId: { groupId: storeGroupId, productId: p.id } } });
+          if (override === null && had !== null) await tx.groupPrice.delete({ where: { priceGroupId_productId: { priceGroupId, productId: p.id } } });
           else if (override !== null && (had === null || Math.abs(had - override) >= 0.005)) {
-            await tx.groupPrice.upsert({ where: { groupId_productId: { groupId: storeGroupId, productId: p.id } }, create: { groupId: storeGroupId, productId: p.id, price: override }, update: { price: override } });
+            await tx.groupPrice.upsert({ where: { priceGroupId_productId: { priceGroupId, productId: p.id } }, create: { priceGroupId, productId: p.id, price: override }, update: { price: override } });
           }
           const v = invBy.get(p.id);
           if (!v) {
@@ -508,7 +511,7 @@ export class BrownService {
         }
         if (create.length) await tx.inventory.createMany({ data: create, skipDuplicates: true });
 
-        const optionsUpdated = await this.syncOptions(tx, storeGroupId, items.filter((i) => i.hasDetail), prod);
+        const optionsUpdated = await this.syncOptions(tx, priceGroupId, items.filter((i) => i.hasDetail), prod);
         const pointsUpdated = await this.syncPoints(tx, items, prod);
         // every store of the group gets the prices and options
         await this.pricing.syncGroup(tx, [storeGroupId], products.map((p) => p.id));
@@ -554,7 +557,7 @@ export class BrownService {
    *  - the store group's rows in group_options say which options the item offers in its stores, at what price, and the default size
    * Changed items get a new updated_at, so cashier screens download them again.
    */
-  private async syncOptions(tx: Prisma.TransactionClient, storeGroupId: string, items: BrownItem[], prod: Map<string, { id: string }>): Promise<number> {
+  private async syncOptions(tx: Prisma.TransactionClient, priceGroupId: string, items: BrownItem[], prod: Map<string, { id: string }>): Promise<number> {
     if (!items.length) return 0;
 
     // 1. Groups: Size (required), BROWN options (optional, one), add-ons (optional, several)
@@ -569,26 +572,34 @@ export class BrownService {
     for (const [name, spec] of groupSpec) if (!groupId.has(name)) groupId.set(name, (await tx.modifierGroup.create({ data: { name, ...spec }, select: { id: true } })).id);
 
     // 2. Options, found or created by name inside their group
-    const wanted = new Map<string, Map<string, number>>(); // group -> option name -> default price for a new option
-    const want = (g: string, o: string, price = 0) => {
-      const m = wanted.get(g) ?? new Map<string, number>();
-      if (!m.has(o)) m.set(o, price);
+    // group -> option name -> default price for a new option, and BROWN's code (addon_code / modifier_code)
+    const wanted = new Map<string, Map<string, { price: number; code: string | null }>>();
+    const want = (g: string, o: string, price = 0, code: string | null = null) => {
+      const m = wanted.get(g) ?? new Map<string, { price: number; code: string | null }>();
+      const had = m.get(o);
+      if (!had) m.set(o, { price, code });
+      else if (!had.code && code) had.code = code;
       wanted.set(g, m);
     };
     for (const i of items) {
       if (i.sizes.length > 1) for (const s of i.sizes) want(SIZE_GROUP, s.name);
-      for (const m of i.modifiers) for (const o of m.options) want(m.group, o);
-      for (const a of i.addons) for (const o of a.options) want(a.group, o.name, o.price);
+      for (const m of i.modifiers) for (const o of m.options) want(m.group, o.name, 0, o.code);
+      for (const a of i.addons) for (const o of a.options) want(a.group, o.name, o.price, o.code);
     }
     const optionId = new Map<string, string>(); // "group|option" -> id
     for (const [g, opts] of wanted) {
       const gid = groupId.get(g)!;
-      const have = await tx.modifierOption.findMany({ where: { groupId: gid, name: { in: [...opts.keys()] } }, select: { id: true, name: true } });
-      for (const o of have) optionId.set(`${g}|${o.name}`, o.id);
+      const have = await tx.modifierOption.findMany({ where: { groupId: gid, name: { in: [...opts.keys()] } }, select: { id: true, name: true, code: true } });
+      for (const o of have) {
+        optionId.set(`${g}|${o.name}`, o.id);
+        // keep BROWN's code up to date so orders can send it instead of the name
+        const c = opts.get(o.name)?.code;
+        if (c && c !== o.code) await tx.modifierOption.update({ where: { id: o.id }, data: { code: c } });
+      }
       let sort = await tx.modifierOption.count({ where: { groupId: gid } });
-      for (const [name, price] of opts) {
+      for (const [name, w] of opts) {
         if (optionId.has(`${g}|${name}`)) continue;
-        const o = await tx.modifierOption.create({ data: { groupId: gid, name, priceDelta: price, sortOrder: ++sort }, select: { id: true } });
+        const o = await tx.modifierOption.create({ data: { groupId: gid, name, code: w.code, priceDelta: w.price, sortOrder: ++sort }, select: { id: true } });
         optionId.set(`${g}|${name}`, o.id);
       }
     }
@@ -597,7 +608,7 @@ export class BrownService {
     const productIds = items.map((i) => prod.get(i.sku)!.id);
     const [links, rows] = await Promise.all([
       tx.productModifierGroup.findMany({ where: { productId: { in: productIds } }, orderBy: { sortOrder: 'asc' }, select: { productId: true, groupId: true } }),
-      tx.groupOption.findMany({ where: { groupId: storeGroupId, productId: { in: productIds } }, select: { id: true, productId: true, optionId: true, priceDelta: true, isDefault: true } }),
+      tx.groupOption.findMany({ where: { priceGroupId, productId: { in: productIds } }, select: { id: true, productId: true, optionId: true, priceDelta: true, isDefault: true } }),
     ]);
     const linksBy = new Map<string, string[]>();
     for (const l of links) linksBy.set(l.productId, [...(linksBy.get(l.productId) ?? []), l.groupId]);
@@ -615,7 +626,7 @@ export class BrownService {
       }
       for (const m of i.modifiers) {
         groups.push(groupId.get(m.group)!);
-        for (const o of m.options) desired.set(optionId.get(`${m.group}|${o}`)!, { price: 0, isDefault: false });
+        for (const o of m.options) desired.set(optionId.get(`${m.group}|${o.name}`)!, { price: 0, isDefault: false });
       }
       for (const a of i.addons) {
         if (!groups.includes(groupId.get(a.group)!)) groups.push(groupId.get(a.group)!);
@@ -641,7 +652,7 @@ export class BrownService {
       const toCreate: Prisma.GroupOptionCreateManyInput[] = [];
       for (const [oid, want] of desired) {
         const row = current.find((r) => r.optionId === oid);
-        if (!row) toCreate.push({ productId: pid, optionId: oid, groupId: storeGroupId, priceDelta: want.price, isDefault: want.isDefault });
+        if (!row) toCreate.push({ productId: pid, optionId: oid, priceGroupId, priceDelta: want.price, isDefault: want.isDefault });
         else if (Number(row.priceDelta) !== want.price || row.isDefault !== want.isDefault) {
           await tx.groupOption.update({ where: { id: row.id }, data: { priceDelta: want.price, isDefault: want.isDefault } });
           itemChanged = true;

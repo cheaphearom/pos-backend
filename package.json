@@ -30,6 +30,8 @@
     "db:seed": "prisma db seed",
     "db:reset": "prisma migrate reset --force",
     "test:brown-orders": "node test/brown-orders.mjs",
+    "test:brown-option-codes": "node test/brown-option-codes.mjs",
+    "test:price-groups": "node test/price-groups.mjs",
     "test:member-types": "node test/member-types.mjs",
     "test:brown-stores": "node test/brown-stores.mjs",
     "test:item-points": "node test/item-points.mjs",

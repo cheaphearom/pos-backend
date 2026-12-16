@@ -8,17 +8,20 @@
  * Sending the same orderNo again is safe: the first sale is returned.
  * Status goes back to BROWN with GET /brown/orders/:orderNo and the order.status webhook.
  *
- * POST /brown/quote prices a BROWN cart for the app's checkout (subtotal, promotions, tax, total) without saving
- * anything; the order is later charged exactly the same way. Only promotions marked "Sold on: BROWN App" apply.
+ * POST /brown/quote prices a BROWN cart for the app's checkout (item lines with their discounts, a list of the bill's
+ * discounts, tax, total) and saves it as a checkout with a POS-made orderNo, valid BROWN_CHECKOUT_MIN minutes (30).
+ * POST /brown/orders must send that orderNo with the same total (and, if sent, the same store, service type and
+ * items): no checkout 404, expired 410, anything different 409. Only promotions marked "Sold on: BROWN App" apply.
  * POST /brown/orders/:orderNo/status lets BROWN cancel an order the barista has not started, or mark it picked up.
  */
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpCode, Injectable, Logger, NotFoundException, Param, Post, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, HttpCode, Injectable, Logger, NotFoundException, Param, Post, UnprocessableEntityException } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import { KitchenStatus, OrderType, Role, SaleStatus } from '@prisma/client';
+import { KitchenStatus, OrderType, Prisma, Role, SaleStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
-import { config } from '../config';
+import { randomInt } from 'crypto';
+import { brownConfig, config } from '../config';
 import { CurrentPrincipal, Roles, Scopes } from '../common/decorators';
 import { assertStoreAccess, Principal } from '../common/principal';
 import { normalizePhone } from '../customers/phone';
@@ -66,25 +69,27 @@ export class BrownCustomerDto {
 }
 
 export class BrownOrderDto {
-  /** BROWN's order number: unique, used to send the same order again safely */
+  /** The orderNo /brown/quote gave at checkout. Sending the same orderNo again is safe. */
   @Matches(ORDER_NO, { message: 'orderNo: letters, digits, dot, dash or underscore, up to 40' })
   orderNo: string;
 
-  /** BROWN outlet id (idoutlet); or storeCode */
-  @ValidateIf((o) => !o.storeCode) @IsString() @MaxLength(50)
+  /** Optional: if sent, must be the checkout's store */
+  @IsOptional() @IsString() @MaxLength(50)
   outletId?: string;
 
-  /** POS store code, e.g. PP01 (instead of outletId) */
+  /** Optional: if sent, must be the checkout's store */
   @IsOptional() @IsString() @MaxLength(20)
   storeCode?: string;
 
-  @IsIn(['pickup', 'delivery', 'dine_in'])
-  serviceType: 'pickup' | 'delivery' | 'dine_in';
+  /** Optional: if sent, must be the checkout's */
+  @IsOptional() @IsIn(['pickup', 'delivery', 'dine_in'])
+  serviceType?: 'pickup' | 'delivery' | 'dine_in';
 
-  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(50) @ValidateNested({ each: true }) @Type(() => BrownOrderItemDto)
-  items: BrownOrderItemDto[];
+  /** Optional: if sent, must be the checkout's items (sku, quantity, size, options; notes may differ) */
+  @IsOptional() @IsArray() @ArrayMinSize(1) @ArrayMaxSize(50) @ValidateNested({ each: true }) @Type(() => BrownOrderItemDto)
+  items?: BrownOrderItemDto[];
 
-  /** What the customer paid in the app (USD). Compared with the POS App prices. */
+  /** What the customer paid in the app (USD). Must equal the checkout total. */
   @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0)
   total: number;
 
@@ -136,7 +141,7 @@ export class BrownStatusDto {
   reason?: string;
 }
 
-const ORDER_TYPE: Record<BrownOrderDto['serviceType'], OrderType> = { pickup: 'PICKUP', delivery: 'DELIVERY', dine_in: 'DINE_IN' };
+const ORDER_TYPE: Record<BrownQuoteDto['serviceType'], OrderType> = { pickup: 'PICKUP', delivery: 'DELIVERY', dine_in: 'DINE_IN' };
 
 /** The order's state as BROWN shows it to the customer */
 export function brownStatus(s: { status: SaleStatus; kitchenStatus: KitchenStatus }) {
@@ -168,6 +173,34 @@ const sizeKey = (s: string) => {
   const n = norm(s);
   return SIZE_ALIASES.findIndex((a) => a.includes(n));
 };
+
+/** POS-made checkout number, e.g. BRN-261216-K7Q3XM (no 0/O/1/I) */
+const ORDER_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newOrderNo(now = new Date()) {
+  const d = now.toISOString().slice(2, 10).replace(/-/g, '');
+  let r = '';
+  for (let i = 0; i < 6; i++) r += ORDER_CHARS[randomInt(ORDER_CHARS.length)];
+  return `BRN-${d}-${r}`;
+}
+
+type CartItem = { sku: string; quantity: number; size?: string; options?: string[]; note?: string };
+/** What must match between checkout and order: item, quantity, size and options (in any order). Notes may differ. */
+function cartKey(items: CartItem[]) {
+  const one = (i: CartItem) => {
+    const size = i.size?.trim() ? sizeKey(i.size) : -1;
+    const sz = size >= 0 ? `#${size}` : norm(i.size ?? '');
+    const opts = (i.options ?? []).map(norm).filter(Boolean).sort().join('|');
+    return `${i.sku.trim()}~${i.quantity}~${sz}~${opts}`;
+  };
+  return items.map(one).sort().join('\n');
+}
+const cartOf = (items: BrownOrderItemDto[]): CartItem[] => items.map((i) => ({
+  sku: i.sku.trim(), quantity: i.quantity,
+  ...(i.size?.trim() && { size: i.size.trim() }),
+  ...(i.options?.length && { options: i.options.map((o) => o.trim()).filter(Boolean) }),
+  ...(i.note?.trim() && { note: i.note.trim() }),
+}));
+const money2 = (v: unknown) => Number(Number(v).toFixed(2));
 
 @Injectable()
 export class BrownOrdersService {
@@ -201,7 +234,7 @@ export class BrownOrdersService {
       where: { sku: { in: skus } },
       select: {
         id: true, sku: true, name: true, isActive: true,
-        modifierGroups: { orderBy: { sortOrder: 'asc' }, select: { group: { select: { id: true, name: true, type: true, isActive: true, minSelect: true, options: { where: { isActive: true }, orderBy: { sortOrder: 'asc' }, select: { id: true, name: true, groupId: true, isDefault: true } } } } } },
+        modifierGroups: { orderBy: { sortOrder: 'asc' }, select: { group: { select: { id: true, name: true, type: true, isActive: true, minSelect: true, options: { where: { isActive: true }, orderBy: { sortOrder: 'asc' }, select: { id: true, name: true, code: true, groupId: true, isDefault: true } } } } } },
       },
     });
     const bySku = new Map(products.map((x) => [x.sku, x]));
@@ -223,7 +256,8 @@ export class BrownOrdersService {
         for (const g of groups) {
           if ((g.type === 'SIZE') !== onlySize && !(gName && norm(g.name) === gName)) continue;
           if (gName && norm(g.name) !== gName) continue;
-          const o = g.options.find((x) => norm(x.name) === oName);
+          // by name, or by BROWN's code (addon_code / modifier_code) saved by the menu sync
+          const o = g.options.find((x) => norm(x.name) === oName) ?? g.options.find((x) => !!x.code && norm(x.code) === oName);
           if (o) return o.id;
           // A size can also match by meaning: L = Large = 3
           const k = g.type === 'SIZE' ? sizeKey(oName) : -1;
@@ -240,7 +274,8 @@ export class BrownOrdersService {
           // Without a size the sale cannot be priced: say which sizes this item has
           const names = sizeGroups.flatMap((g) => g.options.map((o) => o.name)).join(', ');
           throw new UnprocessableEntityException(`Line ${n + 1} ${prod.name} (${prod.sku}): size "${it.size.trim()}" is not on the POS menu. Sizes: ${names}`);
-        } else unknown.push(`size ${it.size.trim()}`);
+        }
+        // No size group: a one-size item (BROWN still sends size 1 / S for it), so nothing to pick
       }
       for (const o of it.options ?? []) {
         if (!o.trim()) continue;
@@ -291,7 +326,8 @@ export class BrownOrdersService {
     return { phone, member: active, typeId, typeCode, sent };
   }
 
-  async quote(p: Principal, dto: BrownQuoteDto) {
+  /** Prices a cart at the store's App prices with BROWN App promotions; the answer BROWN shows at checkout */
+  private async price(p: Principal, dto: BrownQuoteDto) {
     const { store, items, warnings } = await this.prepare(p, dto);
     const who = await this.customerOf(dto, warnings);
     let q;
@@ -301,21 +337,74 @@ export class BrownOrdersService {
       throw new UnprocessableEntityException(`Cannot price the order: ${(e as Error).message}`);
     }
     const promoIds = [...new Set(q.lines.map((l) => l.promotion?.id).filter((x): x is string => !!x))];
-    const promoNames = new Map(promoIds.length ? (await this.prisma.promotion.findMany({ where: { id: { in: promoIds } }, select: { id: true, name: true } })).map((x) => [x.id, x.name]) : []);
-    const money = (v: unknown) => Number(Number(v).toFixed(2));
-    return {
+    const promos = promoIds.length
+      ? await this.prisma.promotion.findMany({ where: { id: { in: promoIds } }, select: { id: true, name: true, type: true, value: true, customerTypeIds: true } })
+      : [];
+    const typeIds = [...new Set(promos.flatMap((x) => x.customerTypeIds))];
+    const typeCodes = new Map(typeIds.length ? (await this.prisma.customerType.findMany({ where: { id: { in: typeIds } }, select: { id: true, code: true } })).map((t) => [t.id, t.code]) : []);
+    const promoById = new Map(promos.map((x) => [x.id, x]));
+
+    const lines = q.lines.map((l, i) => {
+      const pr = l.promotion ? promoById.get(l.promotion.id) : undefined;
+      const gross = money2(Number(l.unitPrice) * l.quantity);
+      const discount = l.promotion ? money2(l.promotion.discount) : 0;
+      return {
+        lineNo: i + 1, sku: dto.items[i].sku.trim(), name: l.name, quantity: l.quantity, unitPrice: money2(l.unitPrice),
+        options: l.modifiers.map((m) => m.option), amount: gross, discount, net: money2(gross - discount),
+        promotion: l.promotion ? { name: pr?.name ?? 'Promotion', discount } : null,
+        tax: money2(Number(l.total) - (gross - discount)), total: money2(l.total),
+      };
+    });
+    // One row per promotion on this bill, with the lines it took money off
+    const discounts: { type: 'promotion'; name: string; rule: string; memberTypes: string[]; amount: number; lines: number[] }[] = [];
+    q.lines.forEach((l, i) => {
+      if (!l.promotion || !Number(l.promotion.discount)) return;
+      const pr = promoById.get(l.promotion.id);
+      const name = pr?.name ?? 'Promotion';
+      let row = discounts.find((d) => d.name === name);
+      if (!row) {
+        row = { type: 'promotion', name, rule: pr ? `${pr.type} ${Number(pr.value)}` : '', memberTypes: (pr?.customerTypeIds ?? []).map((t) => typeCodes.get(t)).filter((x): x is string => !!x), amount: 0, lines: [] };
+        discounts.push(row);
+      }
+      row.amount = money2(row.amount + Number(l.promotion.discount));
+      row.lines.push(i + 1);
+    });
+    const answer = {
       store: { code: store.code, name: store.name, outletId: store.externalId },
+      serviceType: dto.serviceType,
       currency: 'USD',
-      lines: q.lines.map((l, i) => ({
-        sku: dto.items[i].sku.trim(), name: l.name, quantity: l.quantity, unitPrice: money(l.unitPrice),
-        options: l.modifiers.map((m) => m.option),
-        promotion: l.promotion ? { name: promoNames.get(l.promotion.id) ?? 'Promotion', discount: money(l.promotion.discount) } : null,
-        total: money(l.total),
-      })),
-      subtotal: money(q.subtotal), discountTotal: money(q.discountTotal), taxTotal: money(q.taxTotal), total: money(q.total),
+      lines,
+      discounts,
+      subtotal: money2(q.subtotal), discountTotal: money2(q.discountTotal), taxTotal: money2(q.taxTotal), total: money2(q.total),
       member: !!who.member, memberType: who.typeCode,
       warnings,
     };
+    return { store, items, warnings, who, q, answer };
+  }
+
+  /** Checkout: price the cart and save it under a new POS orderNo that /brown/orders must use */
+  async quote(p: Principal, dto: BrownQuoteDto) {
+    const { store, answer } = await this.price(p, dto);
+    const expiresAt = new Date(Date.now() + brownConfig.checkoutMinutes * 60_000);
+    // Now and then, drop checkouts that were never ordered (older than a day)
+    if (randomInt(50) === 0) {
+      await this.prisma.brownCheckout.deleteMany({ where: { status: 'OPEN', createdAt: { lt: new Date(Date.now() - 86_400_000) } } }).catch(() => undefined);
+    }
+    for (let attempt = 0; ; attempt++) {
+      const orderNo = newOrderNo();
+      try {
+        await this.prisma.brownCheckout.create({
+          data: {
+            orderNo, storeId: store.id, serviceType: dto.serviceType, items: cartOf(dto.items) as unknown as Prisma.InputJsonValue,
+            customer: (dto.customer ?? undefined) as unknown as Prisma.InputJsonValue, total: answer.total,
+            quote: answer as unknown as Prisma.InputJsonValue, expiresAt,
+          },
+        });
+        return { orderNo, expiresAt, ...answer };
+      } catch (e) {
+        if ((e as { code?: string }).code !== 'P2002' || attempt >= 4) throw e;
+      }
+    }
   }
 
   async create(p: Principal, dto: BrownOrderDto) {
@@ -327,12 +416,38 @@ export class BrownOrdersService {
       return { ...this.view(orderNo, old), repeated: true, warnings: [] as string[] };
     }
 
-    const { store, items, warnings } = await this.prepare(p, dto);
+    // The order must be a checkout from /brown/quote: same orderNo, total and (if sent) store, service type and items
+    const ck = await this.prisma.brownCheckout.findUnique({ where: { orderNo } });
+    if (!ck) throw new NotFoundException(`No checkout ${orderNo}: call /brown/quote first and send the orderNo it gives`);
+    assertStoreAccess(p, ck.storeId);
+    if (ck.expiresAt.getTime() < Date.now()) {
+      throw new GoneException(`Checkout ${orderNo} expired at ${ck.expiresAt.toISOString()}: call /brown/quote again`);
+    }
+    const ckStore = await this.prisma.store.findUniqueOrThrow({ where: { id: ck.storeId }, select: { code: true, externalId: true } });
+    const ckItems = ck.items as unknown as CartItem[];
+    const ckTotal = Number(ck.total);
+    const diffs: string[] = [];
+    if (dto.storeCode?.trim() && dto.storeCode.trim().toUpperCase() !== ckStore.code) diffs.push(`store ${dto.storeCode.trim()} (checkout: ${ckStore.code})`);
+    if (dto.outletId?.trim() && dto.outletId.trim() !== ckStore.externalId) diffs.push(`outlet ${dto.outletId.trim()} (checkout: ${ckStore.externalId ?? 'none'})`);
+    if (dto.serviceType && dto.serviceType !== ck.serviceType) diffs.push(`serviceType ${dto.serviceType} (checkout: ${ck.serviceType})`);
+    if (dto.items && cartKey(cartOf(dto.items)) !== cartKey(ckItems)) diffs.push('items are not the checkout\'s items');
+    if (Math.abs(dto.total - ckTotal) >= 0.005) diffs.push(`total ${dto.total.toFixed(2)} (checkout: ${ckTotal.toFixed(2)})`);
+    if (diffs.length) throw new ConflictException(`Order ${orderNo} does not match its checkout: ${diffs.join('; ')}`);
+
+    // The checkout's cart and customer price the sale; notes and the customer's name may come with the order
+    const ckCustomer = (ck.customer ?? undefined) as BrownCustomerDto | undefined;
+    const customer = ckCustomer || dto.customer ? { ...dto.customer, ...ckCustomer, ...(dto.customer?.name?.trim() && { name: dto.customer.name.trim() }) } : undefined;
+    const cart = {
+      storeCode: ckStore.code, serviceType: ck.serviceType as BrownQuoteDto['serviceType'],
+      items: (dto.items ?? ckItems) as BrownOrderItemDto[], customer,
+    } as BrownQuoteDto;
+    const serviceType = cart.serviceType;
+    const { store, items, warnings } = await this.prepare(p, cart);
 
     // A member with the same phone earns points; the member type picks member-type deals
-    const { phone, member, typeId, typeCode, sent } = await this.customerOf(dto, warnings);
+    const { phone, member, typeId, typeCode, sent } = await this.customerOf(cart, warnings);
 
-    // The POS App price is what the sale records; BROWN's total is compared with it
+    // The sale is recorded at today's POS App price; if it moved since checkout (a promotion just ended) it is flagged
     let quote;
     try {
       quote = await this.sales.quote({ storeId: store.id, items, customerId: member?.id }, { online: true, brown: true, memberTypeId: typeId });
@@ -340,11 +455,11 @@ export class BrownOrdersService {
       throw new UnprocessableEntityException(`Cannot price the order: ${(e as Error).message}`);
     }
     const posTotal = Number(quote.total);
-    const priceMatches = Math.abs(posTotal - dto.total) < 0.005;
-    if (!priceMatches) warnings.push(`BROWN total ${dto.total.toFixed(2)} differs from the POS App price ${posTotal.toFixed(2)}: check the menu sync`);
+    const priceMatches = Math.abs(posTotal - ckTotal) < 0.005;
+    if (!priceMatches) warnings.push(`The POS price changed since checkout: ${ckTotal.toFixed(2)} at checkout, ${posTotal.toFixed(2)} now`);
 
     const note = [
-      `BROWN App #${orderNo}`, dto.customer?.name?.trim(), phone, dto.pickupTime ? `pickup ${dto.pickupTime}` : '', dto.note?.trim(),
+      `BROWN App #${orderNo}`, customer?.name?.trim(), phone, dto.pickupTime ? `pickup ${dto.pickupTime}` : '', dto.note?.trim(),
       priceMatches ? '' : `app total ${dto.total.toFixed(2)}`,
     ].filter(Boolean).join(' · ').slice(0, 500);
     const reference = [`BROWN ${orderNo}`, dto.paymentMethod?.trim(), dto.paymentRef?.trim()].filter(Boolean).join(' ').slice(0, 100);
@@ -355,7 +470,7 @@ export class BrownOrdersService {
         storeId: store.id,
         clientRef,
         channel: 'BROWN',
-        orderType: ORDER_TYPE[dto.serviceType],
+        orderType: ORDER_TYPE[serviceType],
         customerId: member?.id,
         items,
         payments: posTotal > 0 ? [{ method: 'E_WALLET', amount: posTotal, reference }] : [],
@@ -372,10 +487,11 @@ export class BrownOrdersService {
       await this.prisma.customer.update({ where: { id: member.id }, data: { typeId: sent.id } });
       logEvent('info', 'brown_member_type', 'Member type set from the BROWN App', { storeId: store.id, memberType: sent.code });
     }
-    logEvent('info', 'brown_order_created', 'BROWN order recorded', { storeId: store.id, storeName: store.name, orderType: ORDER_TYPE[dto.serviceType], amount: posTotal, priceMatches, member: !!member });
+    await this.prisma.brownCheckout.update({ where: { id: ck.id }, data: { status: 'ORDERED', saleId: sale.id, orderedAt: new Date() } });
+    logEvent('info', 'brown_order_created', 'BROWN order recorded', { storeId: store.id, storeName: store.name, orderType: ORDER_TYPE[serviceType], amount: posTotal, priceMatches, member: !!member });
     if (!priceMatches) this.log.warn(`BROWN order ${orderNo}: app total ${dto.total} vs POS ${posTotal}`);
     const row = await this.prisma.sale.findUniqueOrThrow({ where: { id: sale.id }, select: SALE_VIEW });
-    return { ...this.view(orderNo, row), repeated: false, priceMatches, appTotal: dto.total, member: !!member, memberType: typeCode, warnings };
+    return { ...this.view(orderNo, row), repeated: false, priceMatches, appTotal: dto.total, checkoutTotal: ckTotal, member: !!member, memberType: typeCode, warnings };
   }
 
   async get(p: Principal, orderNo: string) {

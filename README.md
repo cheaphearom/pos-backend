@@ -148,7 +148,7 @@ npm run test:group-partners
 monitoring, fault injection). `npm run test:smoke` is the end-to-end test of the whole API (about 300 checks); it
 needs the API running on fresh demo data (`npm run db:reset`), and so does `npm run test:stores` (products per
 store). `npm run test:store-groups` (prices by store group) `npm run test:partners` (delivery partners) `npm run test:option-types`
-(size / modifier / add-on) `npm run test:sale-type-prices` (dine-in / take-away / app prices) `npm run test:group-partners` (partners per
+(size / modifier / add-on) `npm run test:sale-type-prices` (dine-in / take-away / BROWN APP prices) `npm run test:price-groups` (price groups) `npm run test:group-partners` (partners per
 store group, products not sold on a partner) `npm run test:zones` (zones and zone managers) and `npm run test:member-types` (member types and deals limited to them) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
 (`npm run test:monitor` there checks the System monitor page).
 
@@ -171,19 +171,37 @@ as another store and joins the same store group (`copyProductsFrom`). `GET /prod
 lists what a store sells or does not sell. Receiving or transferring stock of a product into a store that has never
 had it also lists it there.
 
-## Prices by store group
+## Price groups and store groups
+
+A **price group** is a price list (product prices, size prices and add-on prices). There are two kinds:
+
+- **Store price groups** (e.g. ROASTERY PARK): each one is used by **one store group** at most, and sets the walk-in
+  price in every store of that group. A store group without a price group, and a store without a group, sell at the
+  normal prices.
+- **BROWN APP** (code `APP`, made by the update, cannot be deleted or given to a store group): the prices for every
+  BROWN App and online order in every store.
 
 Stores that share one price list are put in a **store group** (e.g. CITY · City stores, TOUR · Tourist area).
-Each store is in at most one group; each group has a unique short `code` and a `name`.
+Each store is in at most one group; each group has a unique short `code`, a `name` and its price group.
 
-- A product's price in a group (and its size prices) is set on the product screen, or with
-  `PUT /store-groups/products/{productId}` and `PUT /products/{id}/size-prices`. No group price = the normal
-  selling price. A store without a group sells at the normal prices.
-- `GET/POST/PATCH/DELETE /store-groups`, and `PUT /store-groups/stores/{storeId}` to put a store in a group (or
-  take it out). When the store's old prices differ from the group's, `GET /store-groups/{id}/join-preview` lists
-  them and `keepStorePrices` chooses which ones the group takes.
-- The group prices are copied into each member store's `inventory.price_override` and `product_options` rows
-  (a database trigger and `GroupPricingService.sync`), so the POS, sales and online ordering read them as before.
+- `GET/POST/PATCH/DELETE /price-groups` (Pricing → Price groups): list with the store group and price counts,
+  create (`code`, `name`, `note`, `storeGroupId`), rename or move to another store group (`storeGroupId: null` = none),
+  delete (the store group goes back to normal prices). A price group already used by another store group is refused (`409`).
+- A product's price in a price group (and its size prices) is set on the product screen, or with
+  `PUT /store-groups/products/{productId}` and `PUT /products/{id}/size-prices` (`groupId` = the price group id; a
+  store group id still works and means its price group). No price = the normal selling price. Bulk price changes
+  (`scope: GROUP`) take a price group.
+- `GET/POST/PATCH/DELETE /store-groups` (with `priceGroupId`), and `PUT /store-groups/stores/{storeId}` to put a store
+  in a group (or take it out). When the store's old prices differ from the group's, `GET /store-groups/{id}/join-preview`
+  lists them and `keepStorePrices` chooses which ones the group takes.
+- A store price group's prices are copied into each member store's `inventory.price_override` and `product_options`
+  rows (a database trigger and `GroupPricingService.sync`), so the POS, sales and online ordering read them as before.
+- The update (`20261226090000_price_groups`) makes one price group per existing store group with its prices, and moves
+  the old App sale type prices into BROWN APP (where store groups had different App prices, the one with the most
+  stores wins).
+- Price order for a BROWN App / online order: **BROWN APP → the store's price group → normal price**. At the till:
+  delivery partner price → dine-in / take-away price → the store's price group → normal price.
+- The BROWN menu sync writes BROWN's prices into the store group's price group (walk-in), not into BROWN APP.
 
 ## BROWN store sync (Stores > Sync stores)
 
@@ -306,18 +324,19 @@ printers (raw ESC/POS on port 9100): it cuts the paper and opens the cash drawer
   typed passwords, into an Excel file for handing out the logins; the passwords are not stored anywhere else.
 - Test: `npm run test:generate-users` (API on :3000 with seed data).
 
-## Prices by sale type (dine-in, take-away, app)
+## Prices by sale type (dine-in, take-away)
 
-In a store group, a product can have its own price for each **sale type**: `DINE_IN`, `TAKEAWAY` and `APP` (orders
-from the ordering app), e.g. dine-in $2.50, take-away $2.40, app $2.60. Its sizes and add-ons can have their own
+In a store group, a product can have its own price for each **sale type**: `DINE_IN` and `TAKEAWAY`, e.g. dine-in
+$2.50, take-away $2.40. App orders use the BROWN APP price group instead (see **Price groups** above), which the same
+screen edits in its BROWN APP column. Its sizes and add-ons can have their own
 sale type prices too; modifiers (sugar, ice) stay free. No sale type price = the group's walk-in price.
 
 - Price order at the POS and at checkout: delivery partner price → sale type price → store group price → normal price.
-- Which sale type a sale uses: an online order (`onlineOrderId`, the app's menu and quote) → `APP`; order type
+- Which sale type a sale uses: an online or BROWN order uses the BROWN APP price group; order type
   `DINE_IN` / `TAKEAWAY` → that one. Delivery partner orders and other order types (retail, pickup at the counter)
   use none. A store without a kitchen sends no order type, so it sells at the walk-in price.
 - `GET /sale-type-prices/products/{productId}`: every group's walk-in prices and its rows per sale type.
-  `PUT` the same path with `rows: [{ saleType, groupId, price | sizes[], addons[] }]` (only the rows sent; `null` =
+  The answer also has `app` (BROWN APP's row). `PUT` the same path with `rows: [{ saleType, groupId, price | sizes[], addons[] }]` (a `saleType: "APP"` row needs no `groupId`) (only the rows sent; `null` =
   the walk-in price). Super admins, or admins with the "pricing" permission.
 - Stored in `sale_type_prices` (the price; for a sized drink the smallest size) and `sale_type_options` (size and
   add-on differences). Like delivery partner rows, an option group with rows replaces the walk-in rows of that
@@ -343,6 +362,7 @@ Each drink option group (`modifier_groups`) has a `type`:
   modifiers, then add-ons) and `addons` (items and extra charged).
 - The migration sorted existing groups: "Size" is `SIZE`, a group with any price is `ADDON`, the rest `MODIFIER`.
   The BROWN import creates its groups with their type (sizes, options, add-ons).
+  It also saves each option's BROWN code (`addon_code` / `modifier_code`) so BROWN orders can name options by code.
 
 ## Member types (STAFF, GSTAFF, ISI, GISI…)
 
@@ -529,13 +549,13 @@ Useful endpoints for integrations:
 ### BROWN App orders
 
 BROWN's server sends each **paid** BROWN App order to the POS. The order becomes a sale in its store at the store's
-**App prices** (sale type `APP`), goes to the barista / kitchen screen (and its printers), deducts stock, earns points
+**BROWN APP** prices (the BROWN APP price group, then the store's price), goes to the barista / kitchen screen (and its printers), deducts stock, earns points
 for a member with the same phone, and counts in reports with channel `BROWN`.
 
 1. A super admin creates an API key with the scope `brown:orders` (Administration → Integrations). Optionally limit
    it to one store. BROWN sends it as `X-API-Key: pos_...`.
 2. Each store's **BROWN outlet id** (idoutlet) is set in Stores, the same field the menu sync uses.
-3. Items are found by their **BROWN item id** (the product SKU written by the menu sync), options by name.
+3. Items are found by their **BROWN item id** (the product SKU written by the menu sync), options by name or BROWN code.
    - **Size:** BROWN's `S` / `M` / `L` (or size code `1` / `2` / `3`) also matches a POS size named Small / Medium (or
      Regular) / Large. A size the item does not have is refused with 422 and the item's sizes, so checkout fails
      before the customer pays.
@@ -548,24 +568,37 @@ because one key carries every outlet's checkouts and orders. Tills keep `RATE_LI
 
 **Checkout: `POST /api/v1/brown/quote`**
 
-BROWN calls this while the customer is at checkout, to show the subtotal, promotions and total before payment.
-Nothing is saved. The body is the order's `outletId` (or `storeCode`), `serviceType` and `items`, as below, and
-optionally `customer` (`phone` and/or `type`, for member-type promotions).
+BROWN calls this while the customer is at checkout, to show the item lines, the bill's discounts and the total before
+payment. The POS **saves the checkout** and answers with its own **`orderNo`** (e.g. `BRN-261216-K7Q3XM`), valid for
+`BROWN_CHECKOUT_MIN` minutes (default 30). Each quote is a new checkout with a new `orderNo`.
+
+Body: `outletId` (or `storeCode`), `serviceType`, `items` (as in the order below) and optionally `customer`:
+`memberId` and/or `phone` (finds the member) and `type`, a member type code such as `STAFF`, `GSTAFF`, `ISI` or `GISI`
+(member-type promotions; it wins over the member's own type).
 
 ```json
 {
+  "orderNo": "BRN-261216-K7Q3XM", "expiresAt": "2026-12-16T09:30:00.000Z",
   "store": { "code": "PP01", "name": "Phnom Penh - Central", "outletId": "820161780837506397" },
-  "currency": "USD",
+  "serviceType": "pickup", "currency": "USD",
   "lines": [
-    { "sku": "1001", "name": "Iced Latte", "quantity": 2, "unitPrice": 3.3, "options": ["L", "Less Sweet-50%"],
-      "promotion": { "name": "App weekend 20%", "discount": 1.32 }, "total": 5.28 }
+    { "lineNo": 1, "sku": "1001", "name": "Iced Latte", "quantity": 2, "unitPrice": 3.3, "options": ["L", "Less Sweet-50%"],
+      "amount": 6.6, "discount": 1.32, "net": 5.28, "promotion": { "name": "Staff 20%", "discount": 1.32 },
+      "tax": 0.53, "total": 5.81 }
   ],
-  "subtotal": 6.6, "discountTotal": 1.32, "taxTotal": 0.53, "total": 5.81, "warnings": []
+  "discounts": [
+    { "type": "promotion", "name": "Staff 20%", "rule": "PERCENT_OFF 20", "memberTypes": ["STAFF"], "amount": 1.32, "lines": [1] }
+  ],
+  "subtotal": 6.6, "discountTotal": 1.32, "taxTotal": 0.53, "total": 5.81,
+  "member": true, "memberType": "STAFF", "warnings": []
 }
 ```
 
-The order sent after payment is priced the same way, so `total` from the quote gives `priceMatches: true`.
-`422` for the same reasons as an order.
+- Each line: `amount` (unit price × quantity) − `discount` = `net`, + `tax` = `total`.
+- `discounts`: one row per promotion on this bill, with the lines it applies to and the member types it is for
+  (empty = everyone). Empty when nothing is discounted.
+- `422` for the same reasons as an order (unknown outlet, item or size). Charge the customer `total`, then send the
+  order with this `orderNo`.
 
 **Promotions for the BROWN App** are set up in the POS (Marketing → Promotions). Each promotion has **Sold on**:
 *POS tills* (the tills and the store's own online orders) and/or *BROWN App*. Only promotions with *BROWN App* ticked
@@ -573,9 +606,12 @@ apply to quotes and orders from BROWN; promotions made before this setting are t
 
 **Order: `POST /api/v1/brown/orders`**
 
+Send after payment, with the checkout's `orderNo` and `total`. The store, service type and items may be left out
+(the checkout has them); if sent they must be the checkout's.
+
 ```json
 {
-  "orderNo": "B2412140001",
+  "orderNo": "BRN-261216-K7Q3XM",
   "outletId": "820161780837506397",
   "serviceType": "pickup",
   "items": [
@@ -590,12 +626,19 @@ apply to quotes and orders from BROWN; promotions made before this setting are t
 
 - `serviceType`: `pickup`, `delivery` or `dine_in`. `storeCode` (e.g. `PP01`) can be sent instead of `outletId`.
 - `customer.type`: optional member type code (e.g. `STAFF`) for member-type promotions; see Member types.
-- `options`: option and add-on names as on the BROWN menu; `"Group: Option"` picks one group. An option the POS does
-  not know is kept as a note on the line and listed in `warnings`.
-- `total`: what the customer paid. The sale records the POS App price; when they differ the order is still taken,
-  `priceMatches` is `false` and the sale note says the app total (sync the BROWN menu to fix prices).
-- Answer `200`: `{ orderNo, saleId, receiptNo, queueNo, status, total, priceMatches, appTotal, member, warnings, repeated }`.
-  Sending the same `orderNo` again returns the same sale with `repeated: true`, so BROWN can retry safely.
+- `options`: option and add-on names as on the BROWN menu, or their BROWN codes (`addon_code`, e.g. `IR-0001`, and
+  `modifier_code`, e.g. `1 MODIFIER 3`, saved by the menu sync; any letter case). `"Group: Option"` picks one group.
+  An option the POS does not know is kept as a note on the line and listed in `warnings`. A one-size item ignores `size`.
+- `total`: what the customer paid. It must equal the checkout `total`.
+- Refused, and nothing is made: **`404`** no checkout with this `orderNo` (call `/brown/quote` first), **`410`** the
+  checkout expired (call `/brown/quote` again), **`409`** the total, store, service type or items are not the checkout's
+  (the message says which; the checkout can still be ordered correctly).
+- Items match when the same item, quantity, size and options are sent, in any order; notes may differ.
+- The sale is recorded at the POS App price at that moment. If it moved since checkout (a promotion just ended), the
+  order is still taken, `priceMatches` is `false` and `warnings` says both amounts.
+- Answer `200`: `{ orderNo, saleId, receiptNo, queueNo, status, total, priceMatches, appTotal, checkoutTotal, member,
+  warnings, repeated }`. Sending the same `orderNo` again returns the same sale with `repeated: true`, so BROWN can
+  retry safely.
 - `422` when the order cannot be made: unknown outlet or item id, an item no longer sold, or a required choice
   missing. The message says which. `403` for a key without `brown:orders`.
 

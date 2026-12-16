@@ -26,7 +26,8 @@ const PATH = `/sale-type-prices/products/${latte.id}`;
 // 1. the admin view: every group, its walk-in prices, sizes and add-ons (no modifiers)
 let view = (await call('GET', PATH, { token: admin })).j;
 const city = view.groups?.find((g) => g.groupId === pp01.groupId);
-ok(view.saleTypes?.map((t) => t.id).join() === 'DINE_IN,TAKEAWAY,APP', `sale types: ${view.saleTypes?.map((t) => t.name).join(', ')}`);
+ok(view.saleTypes?.map((t) => t.id).join() === 'DINE_IN,TAKEAWAY', `sale types: ${view.saleTypes?.map((t) => t.name).join(', ')}`);
+ok(view.app?.name && view.app.walkIn && near(view.app.walkIn.price, latte.sellPrice ?? view.app.walkIn.price), `app prices: the ${view.app?.name} price group, one row for every store`);
 ok(city && near(city.walkIn.price, latte.price), `${city?.name}: walk-in price $${city?.walkIn.price}`);
 ok(view.sizes?.length >= 2 && view.addons?.map((g) => g.name).join() === 'Milk,Extras', `sizes ${view.sizes?.map((s) => s.name).join('/')}, add-ons ${view.addons?.map((g) => g.name).join(', ')} (no sugar or ice)`);
 const large = view.sizes.find((s) => s.name === 'Large'), small = view.sizes[0];
@@ -34,19 +35,23 @@ const oat = opt('Milk', 'Oat milk'), shot = opt('Extras', 'Extra shot');
 const wLarge = city.walkIn.sizes[large.id], wOat = city.walkIn.addons[oat.id], wShot = city.walkIn.addons[shot.id];
 ok(wLarge > latte.price && wOat > 0, `walk-in: Large $${wLarge}, oat milk +${wOat}, extra shot +${wShot}`);
 
-// 2. set prices: take-away Large 10 cents less; app every size 10 cents more and oat milk +0.80
+// 2. set prices: take-away Large 10 cents less; BROWN APP every size 10 cents more than City's walk-in and oat milk +0.80
 const appSizes = view.sizes.map((s) => ({ optionId: s.id, price: city.walkIn.sizes[s.id] === null ? null : +(city.walkIn.sizes[s.id] + 0.1).toFixed(2) }));
 const put = await call('PUT', PATH, { token: admin, body: { rows: [
   { saleType: 'TAKEAWAY', groupId: city.groupId, sizes: [{ optionId: large.id, price: +(wLarge - 0.1).toFixed(2) }] },
-  { saleType: 'APP', groupId: city.groupId, sizes: appSizes, addons: [{ optionId: oat.id, price: 0.8 }] },
+  { saleType: 'APP', sizes: appSizes, addons: [{ optionId: oat.id, price: 0.8 }] },
 ] } });
 ok(put.s < 300, 'saved' + (put.s < 300 ? '' : `: ${put.s} ${JSON.stringify(put.j).slice(0, 200)}`));
 view = put.j;
 const c2 = view.groups.find((g) => g.groupId === city.groupId);
+const app = view.app.row;
 ok(c2.rows.DINE_IN === null, 'dine-in: none (walk-in prices)');
 ok(near(c2.rows.TAKEAWAY?.sizes?.[large.id], wLarge - 0.1) && near(c2.rows.TAKEAWAY?.sizes?.[small.id], city.walkIn.sizes[small.id]), `take-away: Large $${c2.rows.TAKEAWAY?.sizes?.[large.id]}, the other sizes keep the walk-in price`);
-ok(near(c2.rows.APP?.sizes?.[large.id], wLarge + 0.1) && near(c2.rows.APP?.addons?.[oat.id], 0.8) && near(c2.rows.APP?.addons?.[opt('Milk', 'Fresh milk')?.id ?? oat.id] ?? 0.8, c2.rows.APP?.addons?.[opt('Milk', 'Fresh milk')?.id] ?? 0.8), `app: Large $${c2.rows.APP?.sizes?.[large.id]}, oat milk +${c2.rows.APP?.addons?.[oat.id]}`);
-ok(c2.rows.APP?.addons?.[shot.id] === undefined, 'app: Extras not set (walk-in prices)');
+ok(near(app?.sizes?.[large.id], wLarge + 0.1) && near(app?.addons?.[oat.id], 0.8), `BROWN APP: Large $${app?.sizes?.[large.id]}, oat milk +${app?.addons?.[oat.id]}`);
+ok(app?.addons?.[shot.id] === undefined, 'BROWN APP: Extras not set (the store\'s walk-in prices)');
+ok(c2.rows.APP === undefined, 'no App row per store group any more');
+const pgs = (await call('GET', '/price-groups', { token: admin })).j;
+ok(pgs.find((g) => g.kind === 'APP')?.priceCount >= 1, 'the prices are in the BROWN APP price group');
 const other = view.groups.find((g) => g.groupId !== city.groupId);
 ok(!other || Object.values(other.rows).every((r) => r === null), `${other?.name ?? 'other group'}: unchanged`);
 
@@ -65,7 +70,7 @@ ok(near(snap.find((m) => m.option === 'Large')?.price, wLarge - 0.1 - Number((aw
 // 4. the app: menu and quote at the app price
 const menu = (await call('GET', '/public/stores/PP01/menu')).j;
 const m = menu.products?.find((p) => p.id === latte.id);
-ok(m && near(m.price, c2.rows.APP.price), `app menu: Iced Latte from $${m?.price}`);
+ok(m && near(m.price, app.price), `app menu: Iced Latte from $${m?.price}`);
 const mOat = m?.optionPrices?.find((o) => o.optionId === oat.id);
 ok(near(mOat?.price, 0.8), `app menu: oat milk +${mOat?.price}`);
 const q = (await call('POST', '/public/stores/PP01/quote', { body: { items: [{ productId: latte.id, quantity: 1, modifiers: [large.id, opt('Sugar', '50%').id, opt('Ice', 'Less ice').id, oat.id, shot.id] }] } })).j;
@@ -89,7 +94,7 @@ if (partner) {
 // 6. the POS catalogue carries the sale type prices
 const cat = (await call('GET', `/products/catalog?storeId=${pp01.id}`, { token: cashier })).j;
 const ci = cat.products?.find((p) => p.id === latte.id);
-ok(ci?.saleTypePrices?.map((x) => x.saleType).sort().join() === 'APP,TAKEAWAY', `catalogue: ${ci?.saleTypePrices?.map((x) => `${x.saleType} $${x.price} (${x.optionPrices.length} option rows)`).join(', ')}`);
+ok(ci?.saleTypePrices?.map((x) => x.saleType).sort().join() === 'TAKEAWAY', `catalogue: ${ci?.saleTypePrices?.map((x) => `${x.saleType} $${x.price} (${x.optionPrices.length} option rows)`).join(', ')}`);
 
 // 7. the rules
 ok((await call('PUT', PATH, { token: admin, body: { rows: [{ saleType: 'DINE_IN', groupId: city.groupId, addons: [{ optionId: opt('Sugar', '50%').id, price: 0.2 }] }] } })).s === 400, 'a modifier (sugar) cannot get a sale type price');
@@ -99,8 +104,8 @@ ok((await call('PUT', PATH, { token: cashier, body: { rows: [] } })).s === 403, 
 ok((await call('GET', PATH, { token: cashier })).s === 403, 'a cashier cannot see the price table');
 
 // 8. back to the walk-in prices
-const clear = await call('PUT', PATH, { token: admin, body: { rows: ['TAKEAWAY', 'APP'].map((t) => ({ saleType: t, groupId: city.groupId, sizes: view.sizes.map((s) => ({ optionId: s.id, price: null })), addons: [{ optionId: oat.id, price: null }] })) } });
-ok(clear.s < 300 && Object.values(clear.j.groups.find((g) => g.groupId === city.groupId).rows).every((r) => r === null), 'empty boxes: back to the walk-in prices');
+const clear = await call('PUT', PATH, { token: admin, body: { rows: ['TAKEAWAY', 'APP'].map((t) => ({ saleType: t, ...(t !== 'APP' && { groupId: city.groupId }), sizes: view.sizes.map((s) => ({ optionId: s.id, price: null })), addons: [{ optionId: oat.id, price: null }] })) } });
+ok(clear.s < 300 && Object.values(clear.j.groups.find((g) => g.groupId === city.groupId).rows).every((r) => r === null) && clear.j.app.row === null, 'empty boxes: back to the walk-in prices');
 const tw2 = await sale('TAKEAWAY');
 ok(near(unit(tw2), walkInLine), `take-away again at the walk-in price: $${unit(tw2)}`);
 
