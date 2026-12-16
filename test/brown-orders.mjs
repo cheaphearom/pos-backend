@@ -114,6 +114,17 @@ await call('POST', '/brown/quote', { key, body: qBody });
 const salesAfter = (await call('GET', `/sales?storeId=${pp01.id}&limit=1`, { token: admin })).j;
 ok(JSON.stringify((salesBefore.data ?? salesBefore)[0]?.id) === JSON.stringify((salesAfter.data ?? salesAfter)[0]?.id), 'a quote does not create a sale');
 ok((await call('POST', '/brown/quote', { key, body: { ...qBody, items: [{ sku: 'NO-SUCH', quantity: 1 }] } })).s === 422, 'quote with an unknown item: 422');
+// BROWN's own size names and codes match the POS sizes: L = Large = 3
+for (const size of ['L', ' l ', '3']) {
+  const qs = await call('POST', '/brown/quote', { key, body: { ...qBody, items: [{ ...qBody.items[0], size }] } });
+  ok(qs.s === 200 && Math.abs(qs.j.total - q0.j.total) < 0.005, `size "${size}" is priced as Large (${qs.j.total ?? qs.j.message})`);
+}
+// A required choice (Sugar) sent with a name the POS does not have: the store's default is used, never a refused order
+const qSugar = await call('POST', '/brown/quote', { key, body: { ...qBody, items: [{ sku: 'CF-001', quantity: 1, size: 'L', options: ['Less Sweet-50%'] }] } });
+ok(qSugar.s === 200 && (qSugar.j.warnings ?? []).some((w) => /no Sugar chosen/.test(w)) && (qSugar.j.warnings ?? []).some((w) => /Less Sweet-50%/.test(w)),
+  `a required choice the POS does not know uses the default, with warnings (${qSugar.s} ${JSON.stringify(qSugar.j.warnings ?? qSugar.j.message)})`);
+const qBad = await call('POST', '/brown/quote', { key, body: { ...qBody, items: [{ ...qBody.items[0], size: 'XXL' }] } });
+ok(qBad.s === 422 && /XXL/.test(qBad.j.message) && /Large/.test(qBad.j.message), `an unknown size: 422 listing the sizes (${qBad.j.message})`);
 ok((await call('POST', '/brown/quote', { key: other.j.key, body: qBody })).s === 403, 'quote needs brown:orders');
 
 // promotions: Sold on POS tills only / BROWN App
