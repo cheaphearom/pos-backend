@@ -2025,6 +2025,7 @@ model BrownCheckout {
   createdAt      DateTime  @default(now()) @map("created_at")
 
   @@index([createdAt])
+  @@index([storeId, createdAt])
   @@map("brown_checkouts")
 }
 

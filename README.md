@@ -636,6 +636,13 @@ is the same as above.
 *POS tills* (the tills and the store's own online orders) and/or *BROWN App*. Only promotions with *BROWN App* ticked
 apply to quotes and orders from BROWN; promotions made before this setting are tills only.
 
+**Checkouts list (admin): `GET /api/v1/brown-checkouts`** (and `/brown-checkouts/:orderNo`) for the Sales → BROWN
+checkouts page, for anyone who can see sales, in their own stores. Filters: `storeId`, `from`, `to`, `status`
+(`OPEN`, `EXPIRED` = never ordered, `ORDERED`), `search` (orderNo). Each row has its state, items, member type, masked
+card, amount due and the sale it became; `summary` counts checkouts, ordered, open and expired, the ordered % and the
+value never ordered. Checkouts never ordered are kept 30 days (`UNORDERED_CHECKOUT_DAYS`). BROWN's API key cannot
+read this list.
+
 **Order: `POST /api/v1/brown/orders`**
 
 Send after payment, with the checkout's `orderNo` and `total`. The store, service type and items may be left out
