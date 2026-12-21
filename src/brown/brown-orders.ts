@@ -21,6 +21,7 @@ import { KitchenStatus, OrderType, Prisma, Role, SaleStatus } from '@prisma/clie
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { randomInt } from 'crypto';
+import { UNORDERED_CHECKOUT_DAYS } from './brown-checkouts';
 import { brownConfig, config } from '../config';
 import { CurrentPrincipal, Roles, Scopes } from '../common/decorators';
 import { assertStoreAccess, Principal } from '../common/principal';
@@ -530,9 +531,10 @@ export class BrownOrdersService {
 
     const { store, answer } = await this.price(p, dto);
     const expiresAt = new Date(Date.now() + brownConfig.checkoutMinutes * 60_000);
-    // Now and then, drop checkouts that were never ordered (older than a day)
+    // Now and then, drop checkouts that were never ordered (kept UNORDERED_CHECKOUT_DAYS for the checkouts page)
     if (randomInt(50) === 0) {
-      await this.prisma.brownCheckout.deleteMany({ where: { status: 'OPEN', createdAt: { lt: new Date(Date.now() - 86_400_000) } } }).catch(() => undefined);
+      const before = new Date(Date.now() - UNORDERED_CHECKOUT_DAYS * 86_400_000);
+      await this.prisma.brownCheckout.deleteMany({ where: { status: 'OPEN', createdAt: { lt: before } } }).catch(() => undefined);
     }
     for (let attempt = 0; ; attempt++) {
       const orderNo = newOrderNo();
