@@ -2000,23 +2000,29 @@ model CategoryPhoto {
 /// A BROWN App checkout priced by /brown/quote. Its POS-made orderNo must be used by /brown/orders, with the same
 /// items and total, before expires_at.
 model BrownCheckout {
-  id          String    @id @default(uuid()) @db.Uuid
-  orderNo     String    @unique @map("order_no") @db.VarChar(40)
-  storeId     String    @map("store_id") @db.Uuid
-  serviceType String    @map("service_type") @db.VarChar(12)
+  id             String    @id @default(uuid()) @db.Uuid
+  orderNo        String    @unique @map("order_no") @db.VarChar(40)
+  storeId        String    @map("store_id") @db.Uuid
+  serviceType    String    @map("service_type") @db.VarChar(12)
   /// The cart as BROWN sent it (sku, quantity, size, options, note)
-  items       Json
+  items          Json
   /// customer as BROWN sent it (memberId, name, phone, type)
-  customer    Json?
-  total       Decimal   @db.Decimal(14, 2)
+  customer       Json?
+  total          Decimal   @db.Decimal(14, 2)
   /// The answer BROWN was given
-  quote       Json
+  quote          Json
+  /// BROWN's idempotency_key: the same key gets this checkout again (re-priced in place if the cart changed)
+  idempotencyKey String?   @unique @map("idempotency_key") @db.VarChar(120)
+  /// Hash of the cart and settings the checkout was priced from (same key + same hash = same answer)
+  requestHash    String?   @map("request_hash") @db.VarChar(64)
+  /// Coupon, payment option, BROWN Card number, table, address, location, zone and source from the app
+  extra          Json?
   /// OPEN or ORDERED (expired = OPEN past expires_at)
-  status      String    @default("OPEN") @db.VarChar(10)
-  saleId      String?   @map("sale_id") @db.Uuid
-  expiresAt   DateTime  @map("expires_at")
-  orderedAt   DateTime? @map("ordered_at")
-  createdAt   DateTime  @default(now()) @map("created_at")
+  status         String    @default("OPEN") @db.VarChar(10)
+  saleId         String?   @map("sale_id") @db.Uuid
+  expiresAt      DateTime  @map("expires_at")
+  orderedAt      DateTime? @map("ordered_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
 
   @@index([createdAt])
   @@map("brown_checkouts")

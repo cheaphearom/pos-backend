@@ -570,11 +570,17 @@ because one key carries every outlet's checkouts and orders. Tills keep `RATE_LI
 
 BROWN calls this while the customer is at checkout, to show the item lines, the bill's discounts and the total before
 payment. The POS **saves the checkout** and answers with its own **`orderNo`** (e.g. `BRN-261216-K7Q3XM`), valid for
-`BROWN_CHECKOUT_MIN` minutes (default 30). Each quote is a new checkout with a new `orderNo`.
+`BROWN_CHECKOUT_MIN` minutes (default 30). Each quote is a new checkout with a new `orderNo`, unless it carries an
+`idempotencyKey` (BROWN body: `idempotency_key`): the same key and the same cart give back the saved checkout
+(`repeated: true`); the same key with a changed cart is priced again and keeps its `orderNo`; once ordered, the same
+cart answers with `ordered: true` and another cart gets `409`.
 
 Body: `outletId` (or `storeCode`), `serviceType`, `items` (as in the order below) and optionally `customer`:
 `memberId` and/or `phone` (finds the member) and `type`, a member type code such as `STAFF`, `GSTAFF`, `ISI` or `GISI`
-(member-type promotions; it wins over the member's own type).
+(member-type promotions; it wins over the member's own type), and `cardNumber`, the member's **BROWN Card** (POS
+wallet card). Optional: `couponCode` (a POS coupon), `idempotencyKey`, items with `payWithPoints: true` (paid with the
+item's points; needs a member) and `extra` (`paymentOption`, `tableNumber`, `address`, `addressType`, `lat`, `lng`,
+`zoneId`, `source`). With `paymentOption: "BROWN Card"` the order is paid from the member's wallet card.
 
 ```json
 {
@@ -597,8 +603,34 @@ Body: `outletId` (or `storeCode`), `serviceType`, `items` (as in the order below
 - Each line: `amount` (unit price × quantity) − `discount` = `net`, + `tax` = `total`.
 - `discounts`: one row per promotion on this bill, with the lines it applies to and the member types it is for
   (empty = everyone). Empty when nothing is discounted.
-- `422` for the same reasons as an order (unknown outlet, item or size). Charge the customer `total`, then send the
-  order with this `orderNo`.
+- With points, a coupon or a BROWN Card the answer also has `pointsUsed`, `pointsValue`, `pointsEarned`,
+  `memberPoints`, a `points` / `coupon` row in `discounts`, and `payment` (`option`, `byCard`, masked `card`,
+  `balance`, `balanceAfter`). **`amountDue`** = `total` − `pointsValue` is what the customer pays (= `total` without
+  points).
+- `422` for the same reasons as an order (unknown outlet, item or size), and for: items paid with points but no member,
+  too few points, a BROWN Card that is unknown, not active or short of money. Charge the customer `amountDue`, then send
+  the order with this `orderNo`.
+
+**BROWN's own checkout body.** `/brown/quote` also takes the body BROWN's app already builds (recognised by `foods`).
+BROWN's sign-in fields (`dev_kid`, `username`, `user_access_token`, `data_enc`) and display fields (`foodname`,
+`price`, `currency`, `item_picture`, `DiscountP`, `id`) are ignored and never saved; the POS prices everything itself.
+
+| BROWN field | POS meaning |
+|---|---|
+| `store_id` (**required**, BROWN must add it) | the outlet: BROWN `idoutlet` (long number) or `bc_outlet_no` (e.g. `B015`) |
+| `service` | `pickup` (or `takeaway`), `delivery`, `dinein` / `selfdinein` = dine-in |
+| `foods[].foodcode`, `qty`, `sizecode` | item SKU, quantity 1–50, size (`1`/`2`/`3` = S/M/L) |
+| `foods[].modifycode`, `addon` | option codes or names (strings, or objects with `modifier_code` / `addon_code` / `name`) |
+| `foods[].isfree` | `true` = this line is paid with the item's points |
+| `customer_type` | member type code, e.g. `STAFF`, `ISI` |
+| `card_number` | the member's BROWN Card (POS wallet card): finds the member, their points and balance |
+| `coupon_n` | POS coupon code |
+| `payment_option` | `BROWN Card` pays from the wallet card; anything else (e.g. `ABA Pay`) is kept as the payment name |
+| `idempotency_key` | see above |
+| `table_number`, `address`, `address_type`, `ilat`, `ilong`, `zone_id`, `source` | kept on the checkout; table and address go on the ticket |
+
+Errors name BROWN's fields, e.g. `store_id is required`, `foods[0].qty must be a whole number from 1 to 50`. The answer
+is the same as above.
 
 **Promotions for the BROWN App** are set up in the POS (Marketing → Promotions). Each promotion has **Sold on**:
 *POS tills* (the tills and the store's own online orders) and/or *BROWN App*. Only promotions with *BROWN App* ticked
@@ -629,7 +661,9 @@ Send after payment, with the checkout's `orderNo` and `total`. The store, servic
 - `options`: option and add-on names as on the BROWN menu, or their BROWN codes (`addon_code`, e.g. `IR-0001`, and
   `modifier_code`, e.g. `1 MODIFIER 3`, saved by the menu sync; any letter case). `"Group: Option"` picks one group.
   An option the POS does not know is kept as a note on the line and listed in `warnings`. A one-size item ignores `size`.
-- `total`: what the customer paid. It must equal the checkout `total`.
+- `total`: what the customer paid. It must equal the checkout `amountDue` (the checkout `total` when no points are
+  used). The checkout's coupon, points and BROWN Card are used; with a BROWN Card the sale is paid from the wallet card
+  (no PIN) and the answer has `paidBy: "BROWN Card"` and `pointsUsed`.
 - Refused, and nothing is made: **`404`** no checkout with this `orderNo` (call `/brown/quote` first), **`410`** the
   checkout expired (call `/brown/quote` again), **`409`** the total, store, service type or items are not the checkout's
   (the message says which; the checkout can still be ordered correctly).

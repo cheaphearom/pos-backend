@@ -15,11 +15,11 @@
  * POST /brown/orders/:orderNo/status lets BROWN cancel an order the barista has not started, or mark it picked up.
  */
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, HttpCode, Injectable, Logger, NotFoundException, Param, Post, UnprocessableEntityException } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { KitchenStatus, OrderType, Prisma, Role, SaleStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { randomInt } from 'crypto';
 import { brownConfig, config } from '../config';
 import { CurrentPrincipal, Roles, Scopes } from '../common/decorators';
@@ -29,6 +29,12 @@ import { logEvent } from '../logging/logger';
 import { PrismaService } from '../prisma/prisma.service';
 import { SalesService } from '../sales/sales.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
+import { planPoints, sizeOfLine } from '../customers/item-points';
+import { isBrownBody, paysByCard, quoteFromBrown, requestHash, validateQuote } from './brown-body';
+
+type QuoteResult = Awaited<ReturnType<SalesService['quote']>>;
+/** A card number shown back: only its last 4 digits */
+const maskCard = (n: string) => `****${n.slice(-4)}`;
 
 const ORDER_NO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 
@@ -50,6 +56,10 @@ export class BrownOrderItemDto {
 
   @IsOptional() @IsString() @MaxLength(200)
   note?: string;
+
+  /** Paid with the member's points (BROWN isfree): the item's spend points per unit, set on the product */
+  @IsOptional() @IsBoolean()
+  payWithPoints?: boolean;
 }
 
 export class BrownCustomerDto {
@@ -66,6 +76,38 @@ export class BrownCustomerDto {
   /** Member type code from BROWN, e.g. STAFF. Used for member-type deals, and saved on the member with this phone. */
   @IsOptional() @IsString() @MaxLength(20)
   type?: string;
+
+  /** BROWN Card number = the member's POS wallet card: finds the member, and pays when the payment option is BROWN Card */
+  @IsOptional() @Matches(/^[0-9A-Za-z-]{4,19}$/, { message: 'customer.cardNumber looks wrong' })
+  cardNumber?: string;
+}
+
+/** What the app sent besides the cart, kept on the checkout and the order */
+export class BrownExtraDto {
+  /** e.g. ABA Pay, KHQR, BROWN Card (pays from the wallet card) */
+  @IsOptional() @IsString() @MaxLength(40)
+  paymentOption?: string;
+
+  @IsOptional() @IsString() @MaxLength(20)
+  tableNumber?: string;
+
+  @IsOptional() @IsString() @MaxLength(40)
+  addressType?: string;
+
+  @IsOptional() @IsString() @MaxLength(300)
+  address?: string;
+
+  @IsOptional() @IsNumber() @Min(-90) @Max(90)
+  lat?: number;
+
+  @IsOptional() @IsNumber() @Min(-180) @Max(180)
+  lng?: number;
+
+  @IsOptional() @IsString() @MaxLength(20)
+  zoneId?: string;
+
+  @IsOptional() @IsString() @MaxLength(40)
+  source?: string;
 }
 
 export class BrownOrderDto {
@@ -129,6 +171,17 @@ export class BrownQuoteDto {
   /** The customer at checkout: phone (to find the member) and/or member type, for member-type promotions */
   @IsOptional() @ValidateNested() @Type(() => BrownCustomerDto)
   customer?: BrownCustomerDto;
+
+  /** A POS coupon code (BROWN coupon_n) */
+  @IsOptional() @IsString() @MaxLength(40)
+  couponCode?: string;
+
+  /** BROWN's idempotency_key: the same key returns the same checkout (and orderNo); a changed cart re-prices it */
+  @IsOptional() @Matches(/^[A-Za-z0-9._:-]{8,120}$/, { message: 'idempotencyKey: 8 to 120 letters, digits, dot, dash, colon or underscore' })
+  idempotencyKey?: string;
+
+  @IsOptional() @ValidateNested() @Type(() => BrownExtraDto)
+  extra?: BrownExtraDto;
 }
 
 /** A status change sent by BROWN */
@@ -183,14 +236,14 @@ function newOrderNo(now = new Date()) {
   return `BRN-${d}-${r}`;
 }
 
-type CartItem = { sku: string; quantity: number; size?: string; options?: string[]; note?: string };
+type CartItem = { sku: string; quantity: number; size?: string; options?: string[]; note?: string; payWithPoints?: boolean };
 /** What must match between checkout and order: item, quantity, size and options (in any order). Notes may differ. */
 function cartKey(items: CartItem[]) {
   const one = (i: CartItem) => {
     const size = i.size?.trim() ? sizeKey(i.size) : -1;
     const sz = size >= 0 ? `#${size}` : norm(i.size ?? '');
     const opts = (i.options ?? []).map(norm).filter(Boolean).sort().join('|');
-    return `${i.sku.trim()}~${i.quantity}~${sz}~${opts}`;
+    return `${i.sku.trim()}~${i.quantity}~${sz}~${opts}${i.payWithPoints ? '~points' : ''}`;
   };
   return items.map(one).sort().join('\n');
 }
@@ -199,6 +252,7 @@ const cartOf = (items: BrownOrderItemDto[]): CartItem[] => items.map((i) => ({
   ...(i.size?.trim() && { size: i.size.trim() }),
   ...(i.options?.length && { options: i.options.map((o) => o.trim()).filter(Boolean) }),
   ...(i.note?.trim() && { note: i.note.trim() }),
+  ...(i.payWithPoints && { payWithPoints: true }),
 }));
 const money2 = (v: unknown) => Number(Number(v).toFixed(2));
 
@@ -295,22 +349,27 @@ export class BrownOrdersService {
         warnings.push(`Line ${n + 1} ${prod.name}: no ${g.name} chosen in the app, used ${fill.map((o) => o.name).join(', ')}`);
       }
       const note = [it.note?.trim(), unknown.length ? `BROWN: ${unknown.join(', ')}` : ''].filter(Boolean).join(' · ').slice(0, 200);
-      return { productId: prod.id, quantity: it.quantity, modifiers: picked, ...(note && { note }) };
+      return { productId: prod.id, quantity: it.quantity, modifiers: picked, ...(note && { note }), ...(it.payWithPoints && { payWithPoints: true }) };
     });
 
     return { store, items, warnings };
   }
 
-  /** Prices a BROWN cart for the app's checkout. Nothing is saved. */
   /**
-   * The member (by BROWN member id, else phone) and the member type for pricing: the type BROWN sends wins over the member's own type.
-   * An unknown or switched-off type code is ignored with a warning.
+   * The member (by BROWN Card number, BROWN member id, else phone) and the member type for pricing: the type BROWN
+   * sends wins over the member's own type. An unknown or switched-off type code is ignored with a warning.
    */
   private async customerOf(dto: { customer?: BrownCustomerDto }, warnings: string[]) {
     const phone = normalizePhone(dto.customer?.phone);
-    const sel = { id: true, isActive: true, typeId: true, type: { select: { code: true, isActive: true } } } as const;
+    const sel = { id: true, isActive: true, typeId: true, points: true, type: { select: { code: true, isActive: true } } } as const;
     const memberId = dto.customer?.memberId;
+    const cardNumber = dto.customer?.cardNumber?.trim() || null;
+    const card = cardNumber
+      ? await this.prisma.walletCard.findUnique({ where: { cardNumber }, select: { cardNumber: true, status: true, balance: true, customerId: true } })
+      : null;
+    if (cardNumber && !card) warnings.push(`BROWN Card ${maskCard(cardNumber)} is not a POS wallet card`);
     const member =
+      (card?.customerId ? await this.prisma.customer.findUnique({ where: { id: card.customerId }, select: sel }) : null) ??
       (memberId ? await this.prisma.customer.findUnique({ where: { brownMemberId: memberId }, select: sel }) : null) ??
       (phone ? await this.prisma.customer.findUnique({ where: { phone }, select: sel }) : null);
     const active = member?.isActive ? member : null;
@@ -323,19 +382,54 @@ export class BrownOrdersService {
       if (!t?.isActive) warnings.push(`Member type ${code} is not set up in the POS (Customers → Member types): member-type deals do not apply`);
       else { sent = t; typeId = t.id; typeCode = t.code; }
     }
-    return { phone, member: active, typeId, typeCode, sent };
+    return { phone, member: active, typeId, typeCode, sent, card };
+  }
+
+  /**
+   * Points-paid lines (BROWN isfree) and the amount left to pay. Needs a member with enough points; refused with 422
+   * so the app never charges for a checkout the POS would not accept.
+   */
+  private async pointsFor(q: QuoteResult, items: { payWithPoints?: boolean }[], member: { points: number } | null) {
+    const pointRows = await this.prisma.productPoints.findMany({ where: { productId: { in: [...new Set(q.lines.map((l) => l.productId))] } } });
+    if (items.some((i) => i.payWithPoints) && !member) throw new UnprocessableEntityException('Items paid with points (isfree) need a member: send the BROWN Card number (card_number) or the member');
+    let plan;
+    try {
+      plan = planPoints(
+        q.lines.map((l, i) => ({ productId: l.productId, name: l.name, size: sizeOfLine(l.modifiers), quantity: Number(l.quantity), total: new Prisma.Decimal(l.total), payWithPoints: !!items[i]?.payWithPoints })),
+        pointRows,
+        { total: new Prisma.Decimal(q.total), wholeSaleValue: new Prisma.Decimal(0) },
+      );
+    } catch (e) {
+      throw new UnprocessableEntityException((e as Error).message);
+    }
+    if (plan.itemRedeem && member!.points < plan.itemRedeem) {
+      throw new UnprocessableEntityException(`Not enough points: these items need ${plan.itemRedeem} points, the member has ${member!.points}`);
+    }
+    return plan;
   }
 
   /** Prices a cart at the store's App prices with BROWN App promotions; the answer BROWN shows at checkout */
   private async price(p: Principal, dto: BrownQuoteDto) {
     const { store, items, warnings } = await this.prepare(p, dto);
     const who = await this.customerOf(dto, warnings);
-    let q;
+    let q: QuoteResult;
     try {
-      q = await this.sales.quote({ storeId: store.id, items, customerId: who.member?.id }, { online: true, brown: true, memberTypeId: who.typeId });
+      q = await this.sales.quote({ storeId: store.id, items, customerId: who.member?.id, couponCode: dto.couponCode?.trim() || undefined }, { online: true, brown: true, memberTypeId: who.typeId });
     } catch (e) {
       throw new UnprocessableEntityException(`Cannot price the order: ${(e as Error).message}`);
     }
+    const plan = await this.pointsFor(q, items, who.member);
+    const amountDue = money2(plan.amountDue);
+
+    // BROWN Card: the member's POS wallet card pays; refused now if it cannot
+    const payOption = dto.extra?.paymentOption?.trim() || null;
+    const byCard = paysByCard(payOption);
+    if (byCard) {
+      if (!who.card) throw new UnprocessableEntityException('Payment option BROWN Card needs the card number (card_number) of a POS wallet card');
+      if (who.card.status !== 'ACTIVE') throw new UnprocessableEntityException(`BROWN Card ${maskCard(who.card.cardNumber)} is ${who.card.status}`);
+      if (Number(who.card.balance) < amountDue) throw new UnprocessableEntityException(`BROWN Card balance ${money2(who.card.balance).toFixed(2)} is less than ${amountDue.toFixed(2)}`);
+    }
+
     const promoIds = [...new Set(q.lines.map((l) => l.promotion?.id).filter((x): x is string => !!x))];
     const promos = promoIds.length
       ? await this.prisma.promotion.findMany({ where: { id: { in: promoIds } }, select: { id: true, name: true, type: true, value: true, customerTypeIds: true } })
@@ -353,15 +447,17 @@ export class BrownOrdersService {
         options: l.modifiers.map((m) => m.option), amount: gross, discount, net: money2(gross - discount),
         promotion: l.promotion ? { name: pr?.name ?? 'Promotion', discount } : null,
         tax: money2(Number(l.total) - (gross - discount)), total: money2(l.total),
+        payWithPoints: !!items[i].payWithPoints, points: plan.perLine[i],
       };
     });
-    // One row per promotion on this bill, with the lines it took money off
-    const discounts: { type: 'promotion'; name: string; rule: string; memberTypes: string[]; amount: number; lines: number[] }[] = [];
+    // One row per promotion on this bill (with the lines it took money off), the coupon, and the points-paid items
+    type DiscountRow = { type: 'promotion' | 'coupon' | 'points'; name: string; rule: string; memberTypes: string[]; amount: number; lines: number[]; code?: string; points?: number };
+    const discounts: DiscountRow[] = [];
     q.lines.forEach((l, i) => {
       if (!l.promotion || !Number(l.promotion.discount)) return;
       const pr = promoById.get(l.promotion.id);
       const name = pr?.name ?? 'Promotion';
-      let row = discounts.find((d) => d.name === name);
+      let row = discounts.find((d) => d.type === 'promotion' && d.name === name);
       if (!row) {
         row = { type: 'promotion', name, rule: pr ? `${pr.type} ${Number(pr.value)}` : '', memberTypes: (pr?.customerTypeIds ?? []).map((t) => typeCodes.get(t)).filter((x): x is string => !!x), amount: 0, lines: [] };
         discounts.push(row);
@@ -369,6 +465,15 @@ export class BrownOrdersService {
       row.amount = money2(row.amount + Number(l.promotion.discount));
       row.lines.push(i + 1);
     });
+    if (q.coupon && Number(q.coupon.discount)) {
+      discounts.push({ type: 'coupon', name: q.coupon.name, code: q.coupon.code, rule: 'coupon', memberTypes: [], amount: money2(q.coupon.discount), lines: [] });
+    }
+    if (plan.itemRedeem) {
+      discounts.push({
+        type: 'points', name: 'Paid with points', rule: 'item points', memberTypes: [], amount: money2(plan.itemValue), points: plan.itemRedeem,
+        lines: lines.filter((l) => l.payWithPoints).map((l) => l.lineNo),
+      });
+    }
     const answer = {
       store: { code: store.code, name: store.name, outletId: store.externalId },
       serviceType: dto.serviceType,
@@ -376,14 +481,53 @@ export class BrownOrdersService {
       lines,
       discounts,
       subtotal: money2(q.subtotal), discountTotal: money2(q.discountTotal), taxTotal: money2(q.taxTotal), total: money2(q.total),
+      pointsUsed: plan.itemRedeem, pointsValue: money2(plan.itemValue),
+      /** What the customer pays: total less the items paid with points */
+      amountDue,
+      pointsEarned: who.member ? plan.earned : 0,
       member: !!who.member, memberType: who.typeCode,
+      memberPoints: who.member ? who.member.points : null,
+      payment: payOption ? {
+        option: payOption, byCard,
+        ...(byCard && who.card && { card: maskCard(who.card.cardNumber), balance: money2(who.card.balance), balanceAfter: money2(Number(who.card.balance) - amountDue) }),
+      } : null,
       warnings,
     };
-    return { store, items, warnings, who, q, answer };
+    return { store, items, warnings, who, q, plan, answer };
   }
 
-  /** Checkout: price the cart and save it under a new POS orderNo that /brown/orders must use */
-  async quote(p: Principal, dto: BrownQuoteDto) {
+  /**
+   * Checkout: price the cart and save it under a new POS orderNo that /brown/orders must use. With an idempotency key,
+   * the same key and the same cart return the saved checkout again (same orderNo); a changed cart is priced again and
+   * saved in place, keeping the orderNo. A key whose checkout was already ordered cannot be reused for another cart.
+   */
+  async quote(p: Principal, dto: BrownQuoteDto): Promise<Record<string, unknown>> {
+    const key = dto.idempotencyKey?.trim() || null;
+    const hash = requestHash(dto, cartKey(cartOf(dto.items)));
+    if (key) {
+      const old = await this.prisma.brownCheckout.findUnique({ where: { idempotencyKey: key } });
+      if (old) {
+        assertStoreAccess(p, old.storeId);
+        const same = old.requestHash === hash;
+        if (old.status === 'ORDERED') {
+          if (!same) throw new ConflictException(`Checkout ${old.orderNo} for this idempotency_key was already ordered: use a new key for a new cart`);
+          return { orderNo: old.orderNo, expiresAt: old.expiresAt, ...(old.quote as object), repeated: true, ordered: true };
+        }
+        if (same && old.expiresAt.getTime() > Date.now()) {
+          return { orderNo: old.orderNo, expiresAt: old.expiresAt, ...(old.quote as object), repeated: true, ordered: false };
+        }
+        // Cart changed (or the checkout expired): price again and keep the same orderNo
+        const { store, answer } = await this.price(p, dto);
+        const expiresAt = new Date(Date.now() + brownConfig.checkoutMinutes * 60_000);
+        const n = await this.prisma.brownCheckout.updateMany({
+          where: { id: old.id, status: 'OPEN' },
+          data: { ...this.checkoutData(dto, store.id, answer, hash), expiresAt, createdAt: new Date() },
+        });
+        if (!n.count) throw new ConflictException(`Checkout ${old.orderNo} was ordered meanwhile: use a new idempotency_key for a new cart`);
+        return { orderNo: old.orderNo, expiresAt, ...answer, repeated: false, ordered: false };
+      }
+    }
+
     const { store, answer } = await this.price(p, dto);
     const expiresAt = new Date(Date.now() + brownConfig.checkoutMinutes * 60_000);
     // Now and then, drop checkouts that were never ordered (older than a day)
@@ -393,18 +537,26 @@ export class BrownOrdersService {
     for (let attempt = 0; ; attempt++) {
       const orderNo = newOrderNo();
       try {
-        await this.prisma.brownCheckout.create({
-          data: {
-            orderNo, storeId: store.id, serviceType: dto.serviceType, items: cartOf(dto.items) as unknown as Prisma.InputJsonValue,
-            customer: (dto.customer ?? undefined) as unknown as Prisma.InputJsonValue, total: answer.total,
-            quote: answer as unknown as Prisma.InputJsonValue, expiresAt,
-          },
-        });
-        return { orderNo, expiresAt, ...answer };
+        await this.prisma.brownCheckout.create({ data: { orderNo, ...this.checkoutData(dto, store.id, answer, hash), idempotencyKey: key, expiresAt } });
+        return { orderNo, expiresAt, ...answer, ...(key && { repeated: false, ordered: false }) };
       } catch (e) {
-        if ((e as { code?: string }).code !== 'P2002' || attempt >= 4) throw e;
+        if ((e as { code?: string; meta?: { target?: unknown } }).code !== 'P2002' || attempt >= 4) throw e;
+        // Two calls with the same key at once: the other one saved it, answer with that one
+        if (key && String((e as { meta?: { target?: unknown } }).meta?.target ?? '').includes('idempotency')) return this.quote(p, dto);
       }
     }
+  }
+
+  private checkoutData(dto: BrownQuoteDto, storeId: string, answer: { amountDue: number }, hash: string) {
+    const extra = { ...(dto.extra ?? {}), ...(dto.couponCode?.trim() && { couponCode: dto.couponCode.trim() }) };
+    return {
+      storeId, serviceType: dto.serviceType, items: cartOf(dto.items) as unknown as Prisma.InputJsonValue,
+      customer: (dto.customer ?? undefined) as unknown as Prisma.InputJsonValue,
+      // What the customer is charged: the order must send this as its total
+      total: answer.amountDue,
+      quote: answer as unknown as Prisma.InputJsonValue, requestHash: hash,
+      extra: Object.keys(extra).length ? (extra as Prisma.InputJsonValue) : Prisma.DbNull,
+    };
   }
 
   async create(p: Principal, dto: BrownOrderDto) {
@@ -426,12 +578,13 @@ export class BrownOrdersService {
     const ckStore = await this.prisma.store.findUniqueOrThrow({ where: { id: ck.storeId }, select: { code: true, externalId: true } });
     const ckItems = ck.items as unknown as CartItem[];
     const ckTotal = Number(ck.total);
+    const ckExtra = (ck.extra ?? {}) as BrownExtraDto & { couponCode?: string };
     const diffs: string[] = [];
     if (dto.storeCode?.trim() && dto.storeCode.trim().toUpperCase() !== ckStore.code) diffs.push(`store ${dto.storeCode.trim()} (checkout: ${ckStore.code})`);
     if (dto.outletId?.trim() && dto.outletId.trim() !== ckStore.externalId) diffs.push(`outlet ${dto.outletId.trim()} (checkout: ${ckStore.externalId ?? 'none'})`);
     if (dto.serviceType && dto.serviceType !== ck.serviceType) diffs.push(`serviceType ${dto.serviceType} (checkout: ${ck.serviceType})`);
     if (dto.items && cartKey(cartOf(dto.items)) !== cartKey(ckItems)) diffs.push('items are not the checkout\'s items');
-    if (Math.abs(dto.total - ckTotal) >= 0.005) diffs.push(`total ${dto.total.toFixed(2)} (checkout: ${ckTotal.toFixed(2)})`);
+    if (Math.abs(dto.total - ckTotal) >= 0.005) diffs.push(`total ${dto.total.toFixed(2)} (checkout amountDue: ${ckTotal.toFixed(2)})`);
     if (diffs.length) throw new ConflictException(`Order ${orderNo} does not match its checkout: ${diffs.join('; ')}`);
 
     // The checkout's cart and customer price the sale; notes and the customer's name may come with the order
@@ -444,25 +597,32 @@ export class BrownOrdersService {
     const serviceType = cart.serviceType;
     const { store, items, warnings } = await this.prepare(p, cart);
 
-    // A member with the same phone earns points; the member type picks member-type deals
-    const { phone, member, typeId, typeCode, sent } = await this.customerOf(cart, warnings);
+    // The member (BROWN Card, member id or phone) earns points; the member type picks member-type deals
+    const { phone, member, typeId, typeCode, sent, card } = await this.customerOf(cart, warnings);
+    const couponCode = ckExtra.couponCode?.trim() || undefined;
 
     // The sale is recorded at today's POS App price; if it moved since checkout (a promotion just ended) it is flagged
-    let quote;
+    let quote: QuoteResult;
     try {
-      quote = await this.sales.quote({ storeId: store.id, items, customerId: member?.id }, { online: true, brown: true, memberTypeId: typeId });
+      quote = await this.sales.quote({ storeId: store.id, items, customerId: member?.id, couponCode }, { online: true, brown: true, memberTypeId: typeId });
     } catch (e) {
       throw new UnprocessableEntityException(`Cannot price the order: ${(e as Error).message}`);
     }
-    const posTotal = Number(quote.total);
-    const priceMatches = Math.abs(posTotal - ckTotal) < 0.005;
-    if (!priceMatches) warnings.push(`The POS price changed since checkout: ${ckTotal.toFixed(2)} at checkout, ${posTotal.toFixed(2)} now`);
+    const plan = await this.pointsFor(quote, items, member);
+    const posDue = money2(plan.amountDue);
+    const priceMatches = Math.abs(posDue - ckTotal) < 0.005;
+    if (!priceMatches) warnings.push(`The POS price changed since checkout: ${ckTotal.toFixed(2)} at checkout, ${posDue.toFixed(2)} now`);
+
+    const payOption = ckExtra.paymentOption?.trim() || dto.paymentMethod?.trim() || null;
+    const byCard = paysByCard(payOption);
+    if (byCard && !card) throw new UnprocessableEntityException('Payment option BROWN Card needs the card number of a POS wallet card');
 
     const note = [
-      `BROWN App #${orderNo}`, customer?.name?.trim(), phone, dto.pickupTime ? `pickup ${dto.pickupTime}` : '', dto.note?.trim(),
+      `BROWN App #${orderNo}`, customer?.name?.trim(), phone, dto.pickupTime ? `pickup ${dto.pickupTime}` : '',
+      ckExtra.tableNumber ? `table ${ckExtra.tableNumber}` : '', ckExtra.address ? `to ${ckExtra.address}` : '', dto.note?.trim(),
       priceMatches ? '' : `app total ${dto.total.toFixed(2)}`,
     ].filter(Boolean).join(' · ').slice(0, 500);
-    const reference = [`BROWN ${orderNo}`, dto.paymentMethod?.trim(), dto.paymentRef?.trim()].filter(Boolean).join(' ').slice(0, 100);
+    const reference = [`BROWN ${orderNo}`, payOption, dto.paymentRef?.trim()].filter(Boolean).join(' ').slice(0, 100);
 
     let sale;
     try {
@@ -471,11 +631,14 @@ export class BrownOrdersService {
         clientRef,
         channel: 'BROWN',
         orderType: ORDER_TYPE[serviceType],
+        ...(serviceType === 'dine_in' && ckExtra.tableNumber && { tableNo: ckExtra.tableNumber }),
         customerId: member?.id,
         items,
-        payments: posTotal > 0 ? [{ method: 'E_WALLET', amount: posTotal, reference }] : [],
+        ...(couponCode && { couponCode }),
+        // BROWN Card: the wallet card pays (BROWN signed the customer in, so no PIN); otherwise paid in the app
+        payments: posDue > 0 ? [byCard ? { method: 'WALLET', amount: posDue, reference: card!.cardNumber } : { method: 'E_WALLET', amount: posDue, reference }] : [],
         note,
-      } as any, { appOrder: true, brown: true, memberTypeId: typeId });
+      } as any, { appOrder: true, brown: true, memberTypeId: typeId, walletVerified: true });
     } catch (e) {
       if (e instanceof ForbiddenException) throw e;
       const msg = (e as Error).message;
@@ -488,10 +651,13 @@ export class BrownOrdersService {
       logEvent('info', 'brown_member_type', 'Member type set from the BROWN App', { storeId: store.id, memberType: sent.code });
     }
     await this.prisma.brownCheckout.update({ where: { id: ck.id }, data: { status: 'ORDERED', saleId: sale.id, orderedAt: new Date() } });
-    logEvent('info', 'brown_order_created', 'BROWN order recorded', { storeId: store.id, storeName: store.name, orderType: ORDER_TYPE[serviceType], amount: posTotal, priceMatches, member: !!member });
-    if (!priceMatches) this.log.warn(`BROWN order ${orderNo}: app total ${dto.total} vs POS ${posTotal}`);
+    logEvent('info', 'brown_order_created', 'BROWN order recorded', { storeId: store.id, storeName: store.name, orderType: ORDER_TYPE[serviceType], amount: posDue, priceMatches, member: !!member });
+    if (!priceMatches) this.log.warn(`BROWN order ${orderNo}: app total ${dto.total} vs POS ${posDue}`);
     const row = await this.prisma.sale.findUniqueOrThrow({ where: { id: sale.id }, select: SALE_VIEW });
-    return { ...this.view(orderNo, row), repeated: false, priceMatches, appTotal: dto.total, checkoutTotal: ckTotal, member: !!member, memberType: typeCode, warnings };
+    return {
+      ...this.view(orderNo, row), repeated: false, priceMatches, appTotal: dto.total, checkoutTotal: ckTotal, member: !!member, memberType: typeCode,
+      pointsUsed: plan.itemRedeem, paidBy: byCard ? 'BROWN Card' : payOption, warnings,
+    };
   }
 
   async get(p: Principal, orderNo: string) {
@@ -575,11 +741,14 @@ export class BrownOrdersController {
     return this.orders.get(p, orderNo);
   }
 
-  /** Prices a BROWN cart for the app's checkout: subtotal, promotions, tax and total. Saves nothing. */
+  /** Checkout: prices a BROWN cart (POS body or BROWN's own body) and saves it under a POS orderNo */
   @Roles(Role.ADMIN) @Scopes('brown:orders')
   @HttpCode(200)
   @Post('quote')
-  quote(@CurrentPrincipal() p: Principal, @Body() dto: BrownQuoteDto) {
+  @ApiBody({ type: BrownQuoteDto, description: 'POS body, or BROWN\'s own checkout body (foods, store_id, service, idempotency_key...)' })
+  quote(@CurrentPrincipal() p: Principal, @Body() body: Record<string, unknown>) {
+    // Two formats: the POS one (items, outletId...) and BROWN's own checkout body (foods, store_id, service...)
+    const dto = validateQuote(BrownQuoteDto, isBrownBody(body) ? quoteFromBrown(body) : body);
     return this.orders.quote(p, dto);
   }
 
