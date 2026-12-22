@@ -44,6 +44,20 @@ Windows may show "Windows protected your PC" (the program is not code-signed): *
 
 Files: `C:\ProgramData\LOKPrint\config.json` (server, store, key: keep private) and `lokprint.log`.
 
+## Get the app (releases)
+
+Download the latest `LOK-Print-<version>-windows.zip` from the repo's **Releases** page (tags `lok-print-v…`).
+A release is built by GitHub (`.github/workflows/lok-print-release.yml`): tests, then `build.sh`, then the zip is attached.
+
+To publish a new version, either push a tag:
+
+```bash
+git tag lok-print-v0.1.1 && git push origin lok-print-v0.1.1
+```
+
+or open **Actions → LOK Print release → Run workflow** and type the version (e.g. `0.1.1`).
+To update a store PC, run the new `install.bat` as administrator and press Enter at the code to keep its link.
+
 ## Develop
 
 ```bash
