@@ -84,6 +84,10 @@ export class CreateStoreDto {
   @IsOptional() @IsBoolean()
   printKitchen?: boolean;
 
+  /** Kitchen / bar tickets print when the cashier presses Pay, before payment */
+  @IsOptional() @IsBoolean()
+  printKitchenOnPay?: boolean;
+
   /** Kitchen tickets per station, by category. Empty = one kitchen ticket with every item. */
   @IsOptional() @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => KitchenStationDto)
   kitchenStations?: KitchenStationDto[];
