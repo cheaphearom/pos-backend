@@ -17,8 +17,7 @@
  */
 import {
   BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, GoneException, Get, HttpCode, Injectable,
-  NotFoundException, Param, ParseUUIDPipe, Post,
-} from '@nestjs/common';
+  NotFoundException, Param, ParseUUIDPipe, Post, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Role } from '@prisma/client';
@@ -28,6 +27,7 @@ import { randomBytes } from 'crypto';
 import { brownConfig, config } from '../config';
 import { CurrentPrincipal, Roles, Scopes } from '../common/decorators';
 import { assertStoreAccess, canAccessStore, Principal, userIdOf } from '../common/principal';
+import { ApiLogInterceptor } from '../api-log/api-log';
 import { PrismaService } from '../prisma/prisma.service';
 import { BROWN_MEMBER_ID, BrownMemberDto, BrownMembersService, MEMBER_SELECT, memberCard } from './brown-members';
 
@@ -158,6 +158,7 @@ export class MemberLinksController {
 @ApiTags('BROWN App members')
 @Throttle({ default: { ttl: 60_000, limit: config.brownRateLimitPerMinute } })
 @Controller('brown/member-links')
+@UseInterceptors(ApiLogInterceptor)
 export class BrownMemberLinksController {
   constructor(private readonly links: MemberLinksService) {}
 

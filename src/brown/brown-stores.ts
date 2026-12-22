@@ -2,6 +2,7 @@
 // Proprietary and confidential: see the LICENSE file.
 import { Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { ApiLogService } from '../api-log/api-log';
 import { brownConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { StoresService } from '../stores/stores.service';
@@ -93,6 +94,7 @@ export class BrownStoresService {
     private readonly prisma: PrismaService,
     private readonly brown: BrownService,
     private readonly stores: StoresService,
+    private readonly apiLog: ApiLogService,
   ) {}
 
   /** The BROWN store list: from the BROWN API, or the pasted answer */
@@ -100,18 +102,18 @@ export class BrownStoresService {
     if (dto.response) return parseBrownStores(dto.response);
     const url = this.brown.checkUrl(dto.apiUrl?.trim() || brownConfig.storesUrl);
     let res: Response;
+    let body: string;
     try {
-      res = await fetch(url, {
+      ({ res, text: body } = await this.apiLog.fetchOut(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(storesRequestBody(url, dto)),
         signal: AbortSignal.timeout(brownConfig.timeoutMs),
-      });
+      }, 'Store sync'));
     } catch (e) {
       const why = (e as Error).name === 'TimeoutError' ? 'no answer in time' : ((e as any).cause?.code ?? (e as Error).message);
       throw new UnprocessableEntityException(`Cannot reach the BROWN API (${url.host}): ${why}`);
     }
-    const body = await res.text();
     let json: unknown;
     try {
       json = JSON.parse(body);

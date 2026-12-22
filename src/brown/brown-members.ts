@@ -12,7 +12,7 @@
  * At the till the customer scans the QR on the customer display with the BROWN app; BROWN's server then sends the
  * member to the POS (see brown-member-links.ts).
  */
-import { BadRequestException, Body, ConflictException, Controller, Get, Injectable, NotFoundException, Param, Put } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, Injectable, NotFoundException, Param, Put, UseInterceptors } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Prisma, Role } from '@prisma/client';
@@ -23,6 +23,7 @@ import { Principal } from '../common/principal';
 import { newMemberCode } from '../customers/customers.service';
 import { valueOfPoints } from '../customers/loyalty';
 import { normalizePhone } from '../customers/phone';
+import { ApiLogInterceptor } from '../api-log/api-log';
 import { PrismaService } from '../prisma/prisma.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
 
@@ -127,6 +128,7 @@ export class BrownMembersService {
 @ApiTags('BROWN App members')
 @Throttle({ default: { ttl: 60_000, limit: config.brownRateLimitPerMinute } })
 @Controller('brown/members')
+@UseInterceptors(ApiLogInterceptor)
 export class BrownMembersController {
   constructor(private readonly members: BrownMembersService) {}
 

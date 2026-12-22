@@ -3,6 +3,7 @@
 import { UnprocessableEntityException, BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { OptionGroupType, Prisma } from '@prisma/client';
 import { createHmac, randomUUID } from 'node:crypto';
+import { ApiLogService } from '../api-log/api-log';
 import { brownConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { PriceHistoryService } from '../prices/price-history.module';
@@ -249,6 +250,7 @@ export class BrownService {
     private readonly prisma: PrismaService,
     private readonly history: PriceHistoryService,
     private readonly pricing: GroupPricingService,
+    private readonly apiLog: ApiLogService,
   ) {}
 
   /** The address used when the Sync dialog leaves API URL empty. */
@@ -305,18 +307,18 @@ export class BrownService {
             datas: { store_id: brownStoreId, menu_id: '', action, access_token: accessToken, data_encryption: dataEnc },
           };
     let res: Response;
+    let text: string;
     try {
-      res = await fetch(url, {
+      ({ res, text } = await this.apiLog.fetchOut(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(brownConfig.timeoutMs),
-      });
+      }, 'Menu sync'));
     } catch (e) {
       const why = (e as Error).name === 'TimeoutError' ? 'no answer in time' : ((e as any).cause?.code ?? (e as Error).message);
       throw new UnprocessableEntityException(`Cannot reach the BROWN API (${url.host}): ${why}`);
     }
-    const text = await res.text();
     try {
       return JSON.parse(text);
     } catch {
