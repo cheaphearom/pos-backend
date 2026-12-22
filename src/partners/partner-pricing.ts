@@ -1,27 +1,39 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
 /**
- * Delivery partner prices (Grab, foodpanda...). A product can have its own price for a partner in a store group;
- * without one, the partner order uses the group's walk-in price. Partner size / option rows replace the walk-in rows
- * of the same option group.
+ * Channel prices: delivery partner orders use DP-P, BROWN App orders use BROWN APP. Both are price groups that are
+ * the same in every store (set on the Price groups page). A product without a price there uses the store's walk-in
+ * price; their size / add-on rows replace the store's rows of the same option group.
  *
- * Price order at the POS and at checkout: partner × group price → store group price → normal price.
+ * Price order at the POS and at checkout: DP-P (partner order) or BROWN APP (app order) → the store's price group →
+ * ALL-P → normal price.
  */
 import { Prisma } from '@prisma/client';
 import type { ProductOptionRow } from '../modifiers/product-options';
 
-type Db = Prisma.TransactionClient | { partnerPrice: Prisma.TransactionClient['partnerPrice']; partnerOption: Prisma.TransactionClient['partnerOption'] };
+type Db = Prisma.TransactionClient | { priceGroup: Prisma.TransactionClient['priceGroup']; groupPrice: Prisma.TransactionClient['groupPrice']; groupOption: Prisma.TransactionClient['groupOption'] };
 
 export interface PartnerSet { price: Prisma.Decimal | null; options: ProductOptionRow[] }
 
-/** The partner's own prices in a store group, by product (only products with a partner price or option rows). */
-export async function partnerPricesFor(db: Db, partnerId: string, groupId: string | null, productIds: string[]): Promise<Map<string, PartnerSet>> {
+/** The two price groups that are the same in every store */
+export type ChannelKind = 'PARTNER' | 'APP';
+
+/** The id of the DP-P (PARTNER) or BROWN APP (APP) price group */
+export async function channelPriceGroupId(db: Pick<Db, 'priceGroup'>, kind: ChannelKind): Promise<string> {
+  const g = await db.priceGroup.findFirst({ where: { kind }, select: { id: true } });
+  if (!g) throw new Error(`The ${kind === 'APP' ? 'BROWN APP' : 'DP-P'} price group is missing: run the database migrations`);
+  return g.id;
+}
+
+/** DP-P or BROWN APP prices, by product (only products with a price or size / add-on rows there) */
+export async function channelPricesFor(db: Db, kind: ChannelKind, productIds: string[]): Promise<Map<string, PartnerSet>> {
   const out = new Map<string, PartnerSet>();
-  if (!groupId || !productIds.length) return out;
+  if (!productIds.length) return out;
+  const priceGroupId = await channelPriceGroupId(db, kind);
   const [prices, options] = await Promise.all([
-    db.partnerPrice.findMany({ where: { partnerId, groupId, productId: { in: productIds } }, select: { productId: true, price: true } }),
-    db.partnerOption.findMany({
-      where: { partnerId, groupId, productId: { in: productIds } },
+    db.groupPrice.findMany({ where: { priceGroupId, productId: { in: productIds } }, select: { productId: true, price: true } }),
+    db.groupOption.findMany({
+      where: { priceGroupId, productId: { in: productIds }, option: { group: { type: { not: 'MODIFIER' } } } },
       select: { productId: true, optionId: true, priceDelta: true, isDefault: true, option: { select: { groupId: true } } },
     }),
   ]);
@@ -31,38 +43,9 @@ export async function partnerPricesFor(db: Db, partnerId: string, groupId: strin
   return out;
 }
 
-/** The store's own option rows with the partner's rows in place of the option groups the partner prices. */
+/** The store's own option rows with the channel's rows in place of the option groups the channel prices. */
 export function mergeOptions(own: ProductOptionRow[], partner: ProductOptionRow[] | undefined): ProductOptionRow[] {
   if (!partner?.length) return own;
   const replaced = new Set(partner.map((r) => r.groupId));
   return [...own.filter((r) => !replaced.has(r.groupId)), ...partner];
-}
-
-const r2 = (n: number) => Math.round(n * 100) / 100;
-
-/**
- * Writes partner price rows inside a transaction. A sized product keeps its smallest size price as the partner price
- * and each size as a difference (like store group size prices). Bumps the product so POS catalogues reload it.
- */
-export async function writePartnerPrices(
-  tx: Prisma.TransactionClient, productId: string,
-  size: { id: string; options: { id: string; isDefault: boolean }[] } | null,
-  rows: { partnerId: string; groupId: string; price?: number | null; sizes?: { optionId: string; price: number | null }[] | null }[],
-) {
-  for (const r of rows) {
-    const key = { partnerId: r.partnerId, groupId: r.groupId, productId };
-    const priced = (r.sizes ?? []).filter((s): s is { optionId: string; price: number } => s.price !== null);
-    if (size) await tx.partnerOption.deleteMany({ where: { ...key, option: { groupId: size.id } } });
-    const base = priced.length ? Math.min(...priced.map((s) => s.price)) : r.price ?? null;
-    if (base === null) {
-      await tx.partnerPrice.deleteMany({ where: key });
-      continue;
-    }
-    await tx.partnerPrice.upsert({ where: { partnerId_groupId_productId: key }, create: { ...key, price: base }, update: { price: base } });
-    if (size && priced.length) {
-      const defaultId = size.options.find((o) => o.isDefault && priced.some((s) => s.optionId === o.id))?.id ?? priced[0].optionId;
-      await tx.partnerOption.createMany({ data: priced.map((s) => ({ ...key, optionId: s.optionId, priceDelta: r2(s.price - base), isDefault: s.optionId === defaultId })) });
-    }
-  }
-  await tx.product.update({ where: { id: productId }, data: { updatedAt: new Date() } });
 }

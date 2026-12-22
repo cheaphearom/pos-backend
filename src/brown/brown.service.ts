@@ -8,7 +8,7 @@ import { RedisBus } from '../common/redis';
 import { brownConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { PriceHistoryService } from '../prices/price-history.module';
-import { GroupPricingService, resolvePriceGroups } from '../store-groups/group-pricing.service';
+import { GroupPricingService, allPriceGroupId, resolvePriceGroups } from '../store-groups/group-pricing.service';
 import { BrownSyncDto } from './brown.dto';
 
 /** One menu item, as the POS needs it */
@@ -428,8 +428,8 @@ export class BrownService {
 
   private async syncMenu(storeId: string, dto: BrownSyncDto): Promise<BrownSyncResult> {
     const store = await this.prisma.store.findUniqueOrThrow({ where: { id: storeId }, select: { id: true, code: true, externalId: true, groupId: true } });
-    // prices are set per price group: BROWN's prices for this outlet become its store group's price group's prices
-    if (!store.groupId) throw new BadRequestException(`Put ${store.code} in a store group first (Admin → Store groups): BROWN prices are saved to the store's group`);
+    // prices are set per price group: BROWN's prices for this outlet go to the price group its store group selects
+    // (no store group, or none selected: ALL-P, which every such store shares)
     const storeGroupId = store.groupId;
     const brownStoreId = dto.brownStoreId?.trim() || store.externalId;
     if (brownStoreId && brownStoreId !== store.externalId) {
@@ -456,8 +456,8 @@ export class BrownService {
       async (tx) => {
         if (brownStoreId && brownStoreId !== store.externalId) await tx.store.update({ where: { id: storeId }, data: { externalId: brownStoreId } });
 
-        // the store group's price group (a group without one gets one)
-        const priceGroupId = (await resolvePriceGroups(tx, [storeGroupId])).get(storeGroupId)!;
+        // the store group's price group, else ALL-P
+        const priceGroupId = storeGroupId ? (await resolvePriceGroups(tx, [storeGroupId])).get(storeGroupId)! : await allPriceGroupId(tx);
         const { catId, created: categoriesCreated } = await this.syncCategories(tx, items);
         const catOf = (i: BrownItem) => catId.get(catKey(i))!;
 
@@ -522,8 +522,8 @@ export class BrownService {
 
         const optionsUpdated = await this.syncOptions(tx, priceGroupId, items.filter((i) => i.hasDetail), prod);
         const pointsUpdated = await this.syncPoints(tx, items, prod);
-        // every store of the group gets the prices and options
-        await this.pricing.syncGroup(tx, [storeGroupId], products.map((p) => p.id));
+        // every store using the price group gets the prices and options
+        await this.pricing.syncPriceGroups(tx, [priceGroupId], products.map((p) => p.id));
 
         return { categoriesCreated, productsCreated: fresh.length, productsUpdated: updated, addedToStore: added, storePrices, optionsUpdated, pointsUpdated };
       },

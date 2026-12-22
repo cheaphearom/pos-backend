@@ -56,13 +56,15 @@ async function main() {
   await prisma.storeGroup.update({ where: { id: tourist.id }, data: { priceGroupId: touristPg.id } });
   await prisma.storeGroup.update({ where: { id: city.id }, data: { priceGroupId: cityPg.id } });
   if (!(await prisma.priceGroup.count({ where: { kind: 'APP' } }))) await prisma.priceGroup.create({ data: { code: 'APP', name: 'BROWN APP', kind: 'APP', note: 'Every BROWN App order, in every store' } });
-  // Delivery partners: their orders are entered at the POS, at the partner's prices (here: about 20% more in the city)
+  // ALL-P and DP-P are made by the migrations
+  const dpp = await prisma.priceGroup.findFirstOrThrow({ where: { kind: 'PARTNER' } });
+  // Delivery partners: their orders are entered at the POS, at the DP-P prices (here: about 20% more)
   const partners: { id: string; code: string }[] = [];
   for (const [i, [code, name]] of [['GRAB', 'Grab'], ['FOODPANDA', 'foodpanda'], ['NHAM24', 'Nham24']].entries()) {
     partners.push(await prisma.deliveryPartner.upsert({ where: { code }, update: {}, create: { code, name, sortOrder: i } }));
   }
-  // every group works with every partner (untick a partner on a group on the Store groups page)
-  await prisma.storeGroupPartner.createMany({ data: [tourist, city].flatMap((g) => partners.map((p) => ({ groupId: g.id, partnerId: p.id }))), skipDuplicates: true });
+  // every store sells on every partner (untick a partner on the Stores page)
+  await prisma.storePartner.createMany({ data: stores.flatMap((st) => partners.map((p) => ({ storeId: st.id, partnerId: p.id }))), skipDuplicates: true });
   for (const st of stores) {
     const groupId = st.code === 'SR01' ? tourist.id : city.id;
     if (!st.groupId) await prisma.store.update({ where: { id: st.id }, data: { groupId } });
@@ -105,10 +107,8 @@ async function main() {
       });
       const touristPrice = Math.round(price * 1.1 * 100) / 100;
       await prisma.groupPrice.upsert({ where: { priceGroupId_productId: { priceGroupId: touristPg.id, productId: product.id } }, update: {}, create: { priceGroupId: touristPg.id, productId: product.id, price: touristPrice } });
-      for (const partner of partners.slice(0, 2)) {
-        const partnerPrice = Math.round(price * 1.2 * 20) / 20; // to 5 cents
-        await prisma.partnerPrice.upsert({ where: { partnerId_groupId_productId: { partnerId: partner.id, groupId: city.id, productId: product.id } }, update: {}, create: { partnerId: partner.id, groupId: city.id, productId: product.id, price: partnerPrice } });
-      }
+      const partnerPrice = Math.round(price * 1.2 * 20) / 20; // to 5 cents
+      await prisma.groupPrice.upsert({ where: { priceGroupId_productId: { priceGroupId: dpp.id, productId: product.id } }, update: {}, create: { priceGroupId: dpp.id, productId: product.id, price: partnerPrice } });
       for (const [i, store] of stores.entries()) {
         const quantity = 20 + ((n * 7 + i * 13) % 80);
         const existing = await prisma.inventory.findUnique({ where: { storeId_productId: { storeId: store.id, productId: product.id } } });

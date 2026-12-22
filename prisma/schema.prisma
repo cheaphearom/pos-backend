@@ -117,18 +117,20 @@ model Store {
   voidNeedsApproval         Boolean @default(true) @map("void_needs_approval")
 
   /// Dual currency: riel per 1 USD (e.g. 4100). Empty = riel cash is off for this store.
-  khrRate              Int?        @map("khr_rate")
+  khrRate              Int?           @map("khr_rate")
   /// Cashiers need a manager PIN to take money out of the drawer (pay-out)
-  cashOutNeedsApproval Boolean     @default(true) @map("cash_out_needs_approval")
+  cashOutNeedsApproval Boolean        @default(true) @map("cash_out_needs_approval")
   /// Last Z report number of this store
-  zSeq                 Int         @default(0) @map("z_seq")
+  zSeq                 Int            @default(0) @map("z_seq")
   /// The store group whose prices this store uses (one group per store). No group = the normal prices.
-  groupId              String?     @map("group_id") @db.Uuid
-  group                StoreGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  groupId              String?        @map("group_id") @db.Uuid
+  group                StoreGroup?    @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  /// The delivery partners this store sells on (none: no partner orders). Partner orders use DP-P prices.
+  partners             StorePartner[]
   /// The zone this store is in, by name (e.g. "Zone 21"). Empty = no zone. Managers given the zone open the store.
-  zone                 String?     @db.VarChar(80)
-  createdAt            DateTime    @default(now()) @map("created_at")
-  updatedAt            DateTime    @updatedAt @map("updated_at")
+  zone                 String?        @db.VarChar(80)
+  createdAt            DateTime       @default(now()) @map("created_at")
+  updatedAt            DateTime       @updatedAt @map("updated_at")
 
   users             StoreUser[]
   inventory         Inventory[]
@@ -156,12 +158,12 @@ model Store {
   @@map("stores")
 }
 
-/// Stores that share one price list, e.g. "Delivery partner" or "Roastery store". Prices are set per group,
-/// never per store. A product without a group price sells at its normal price in the group's stores.
+/// Stores that share a price list, e.g. AIRPORT-S. A store group selects a price group (e.g. AIRPORT-P); several
+/// store groups can select the same one. Prices are only set on price groups, never on a store group or a store.
 ///
-/// The group prices are copied to each member store's inventory.price_override and product_options rows, which the
-/// POS, sales and online ordering read. A database trigger keeps price_override equal to the group price
-/// (see the store_groups migration); GroupPricingService.sync rewrites product_options.
+/// A store's price: its store group's price group, else ALL-P, else the normal price. It is copied to each store's
+/// inventory.price_override (database trigger, see the shared_price_groups migration) and product_options rows
+/// (GroupPricingService.sync), which the POS, sales and online ordering read.
 model StoreGroup {
   id        String   @id @default(uuid()) @db.Uuid
   /// Short code, e.g. CITY, TOUR
@@ -171,30 +173,45 @@ model StoreGroup {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  /// The price group whose prices this group's stores sell at (one store group per price group). None = the normal prices.
-  priceGroupId    String?             @unique @map("price_group_id") @db.Uuid
-  priceGroup      PriceGroup?         @relation(fields: [priceGroupId], references: [id], onDelete: SetNull)
+  /// The price group its stores sell at (shared: many store groups can select one). None = ALL-P.
+  priceGroupId    String?           @map("price_group_id") @db.Uuid
+  priceGroup      PriceGroup?       @relation(fields: [priceGroupId], references: [id], onDelete: SetNull)
   stores          Store[]
-  partnerPrices   PartnerPrice[]
-  partnerOptions  PartnerOption[]
-  saleTypePrices  SaleTypePrice[]
-  saleTypeOptions SaleTypeOption[]
-  /// The delivery partners this group works with (none: its stores take no partner orders)
-  partners        StoreGroupPartner[]
+  /// Products a delivery partner does not sell in this group's stores
   partnerUnlisted PartnerUnlisted[]
 
+  @@index([priceGroupId])
   @@map("store_groups")
 }
 
+/// A delivery partner (Grab, foodpanda...) a store sells on
+model StorePartner {
+  storeId   String   @map("store_id") @db.Uuid
+  partnerId String   @map("partner_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  store   Store           @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  partner DeliveryPartner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+
+  @@id([storeId, partnerId])
+  @@index([partnerId])
+  @@map("store_partners")
+}
+
 enum PriceGroupKind {
-  /// Walk-in prices of one store group (its stores sell at them at the till)
+  /// Walk-in prices, selected by store groups (e.g. AIRPORT-P)
   STORE
-  /// The BROWN App price group: every BROWN App order, in every store
+  /// ALL-P: the prices of every store whose store group selects no price group (or that has no store group), and
+  /// the fallback for a product missing in the selected price group. Only one.
+  ALL
+  /// DP-P: delivery partner orders (Grab, foodpanda...) in every store. Only one. Missing: the store's walk-in price.
+  PARTNER
+  /// BROWN APP: every BROWN App order, in every store. Only one. Missing: the store's walk-in price.
   APP
 }
 
-/// A named price list (e.g. ROASTERY PARK). A STORE price group is used by at most one store group; the APP price
-/// group (BROWN APP, made by the migration, only one) prices every BROWN App order in every store.
+/// A named price list (e.g. AIRPORT-P). STORE price groups are selected by store groups; ALL-P, DP-P and BROWN APP
+/// (kinds ALL, PARTNER, APP: one each, made by the migrations) cannot be deleted.
 model PriceGroup {
   id        String         @id @default(uuid()) @db.Uuid
   /// Short code, e.g. RPARK, APP
@@ -205,9 +222,9 @@ model PriceGroup {
   createdAt DateTime       @default(now()) @map("created_at")
   updatedAt DateTime       @updatedAt @map("updated_at")
 
-  storeGroup StoreGroup?
-  prices     GroupPrice[]
-  options    GroupOption[]
+  storeGroups StoreGroup[]
+  prices      GroupPrice[]
+  options     GroupOption[]
 
   @@map("price_groups")
 }
@@ -262,28 +279,13 @@ model DeliveryPartner {
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
-  prices   PartnerPrice[]
-  options  PartnerOption[]
   sales    Sale[]
   payouts  PartnerPayout[]
-  groups   StoreGroupPartner[]
+  /// The stores that sell on this partner
+  stores   StorePartner[]
   unlisted PartnerUnlisted[]
 
   @@map("delivery_partners")
-}
-
-/// A store group works with this delivery partner: its stores can take the partner's orders.
-model StoreGroupPartner {
-  groupId   String   @map("group_id") @db.Uuid
-  partnerId String   @map("partner_id") @db.Uuid
-  createdAt DateTime @default(now()) @map("created_at")
-
-  group   StoreGroup      @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  partner DeliveryPartner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
-
-  @@id([groupId, partnerId])
-  @@index([partnerId])
-  @@map("store_group_partners")
 }
 
 /// A product the partner does not sell in a store group (no row: sold, the default).
@@ -320,95 +322,6 @@ model PartnerPayout {
 
   @@index([partnerId, paidOn])
   @@map("partner_payouts")
-}
-
-/// A product's price for one delivery partner in one store group. None: the group's walk-in price.
-model PartnerPrice {
-  partnerId String   @map("partner_id") @db.Uuid
-  groupId   String   @map("group_id") @db.Uuid
-  productId String   @map("product_id") @db.Uuid
-  price     Decimal  @db.Decimal(14, 2)
-  updatedAt DateTime @updatedAt @map("updated_at")
-
-  partner DeliveryPartner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
-  group   StoreGroup      @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  product Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
-
-  @@id([partnerId, groupId, productId])
-  @@index([groupId, productId])
-  @@index([productId])
-  @@map("partner_prices")
-}
-
-/// A product's size / option prices for one delivery partner in one store group. An option group with rows here
-/// replaces the group's walk-in rows for that option group.
-model PartnerOption {
-  id         String   @id @default(uuid()) @db.Uuid
-  partnerId  String   @map("partner_id") @db.Uuid
-  groupId    String   @map("group_id") @db.Uuid
-  productId  String   @map("product_id") @db.Uuid
-  optionId   String   @map("option_id") @db.Uuid
-  priceDelta Decimal  @default(0) @map("price_delta") @db.Decimal(14, 2)
-  isDefault  Boolean  @default(false) @map("is_default")
-  updatedAt  DateTime @updatedAt @map("updated_at")
-
-  partner DeliveryPartner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
-  group   StoreGroup      @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  product Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
-  option  ModifierOption  @relation(fields: [optionId], references: [id], onDelete: Cascade)
-
-  @@unique([partnerId, groupId, productId, optionId])
-  @@index([groupId, productId])
-  @@index([productId])
-  @@map("partner_options")
-}
-
-/// How the customer buys: each can have its own price in a store group (dine-in $2.50, take-away $2.40, app $2.60).
-/// Sales with another order type (retail, pickup at the counter) and delivery partner orders do not use them.
-enum SaleType {
-  DINE_IN
-  TAKEAWAY
-  APP // online orders from the ordering app
-}
-
-/// A product's price for one sale type in a store group. None = the group's walk-in price.
-/// Price order: delivery partner price -> sale type price -> store group price -> normal price.
-model SaleTypePrice {
-  saleType  SaleType @map("sale_type")
-  groupId   String   @map("group_id") @db.Uuid
-  productId String   @map("product_id") @db.Uuid
-  price     Decimal  @db.Decimal(14, 2)
-  updatedAt DateTime @updatedAt @map("updated_at")
-
-  group   StoreGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  product Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
-
-  @@id([saleType, groupId, productId])
-  @@index([groupId, productId])
-  @@index([productId])
-  @@map("sale_type_prices")
-}
-
-/// A product's size / add-on prices for one sale type in a store group. Like delivery partner rows: the rows of an
-/// option group replace the walk-in rows of that option group (all its offered options are written).
-model SaleTypeOption {
-  id         String   @id @default(uuid()) @db.Uuid
-  saleType   SaleType @map("sale_type")
-  groupId    String   @map("group_id") @db.Uuid
-  productId  String   @map("product_id") @db.Uuid
-  optionId   String   @map("option_id") @db.Uuid
-  priceDelta Decimal  @default(0) @map("price_delta") @db.Decimal(14, 2)
-  isDefault  Boolean  @default(false) @map("is_default")
-  updatedAt  DateTime @updatedAt @map("updated_at")
-
-  group   StoreGroup     @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  product Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
-  option  ModifierOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
-
-  @@unique([saleType, groupId, productId, optionId])
-  @@index([groupId, productId])
-  @@index([productId])
-  @@map("sale_type_options")
 }
 
 model User {
@@ -540,11 +453,7 @@ model Product {
   priceChanges      PriceChange[]
   groupPrices       GroupPrice[]
   groupOptions      GroupOption[]
-  partnerPrices     PartnerPrice[]
-  partnerOptions    PartnerOption[]
   partnerUnlisted   PartnerUnlisted[]
-  saleTypePrices    SaleTypePrice[]
-  saleTypeOptions   SaleTypeOption[]
 
   @@index([categoryId])
   @@index([name])
@@ -1384,12 +1293,10 @@ model ModifierOption {
   sortOrder  Int     @default(0) @map("sort_order")
   isActive   Boolean @default(true) @map("is_active")
 
-  group           ModifierGroup    @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  effects         ModifierEffect[]
-  productOptions  ProductOption[]
-  groupOptions    GroupOption[]
-  partnerOptions  PartnerOption[]
-  saleTypeOptions SaleTypeOption[]
+  group          ModifierGroup    @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  effects        ModifierEffect[]
+  productOptions ProductOption[]
+  groupOptions   GroupOption[]
 
   @@index([groupId])
   @@map("modifier_options")

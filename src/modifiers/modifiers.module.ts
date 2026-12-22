@@ -81,11 +81,11 @@ export class ModifiersService {
     if (type === OptionGroupType.MODIFIER) {
       const priced = dto.options.filter((o) => Number(o.priceDelta) !== 0).map((o) => o.name);
       if (priced.length) throw new BadRequestException(`Modifiers have no price (${priced.join(', ')}). Make it an add-on, or set the price to 0.`);
-      // prices set for a store group, a store or a delivery partner would still be charged
+      // prices set in a price group (copied to stores) would still be charged
       if (id) {
         const where = { option: { groupId: id, isActive: true }, priceDelta: { not: 0 } };
-        const [g, s, p, t] = await Promise.all([this.prisma.groupOption.count({ where }), this.prisma.productOption.count({ where }), this.prisma.partnerOption.count({ where }), this.prisma.saleTypeOption.count({ where })]);
-        if (g + s + p + t) throw new BadRequestException('Some options of this group have prices for a store group, a store, a delivery partner or a sale type. Keep it an add-on, or set those prices to 0 first.');
+        const [g, s] = await Promise.all([this.prisma.groupOption.count({ where }), this.prisma.productOption.count({ where })]);
+        if (g + s) throw new BadRequestException('Some options of this group have prices in a price group. Keep it an add-on, or set those prices to 0 first.');
       }
     }
     if (type === OptionGroupType.SIZE) {
