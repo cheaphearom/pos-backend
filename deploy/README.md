@@ -176,9 +176,46 @@ Without either, the BROWN containers sit idle and `api` answers BROWN as before.
 - If `brown-api` is down, `brown-engine` sends the call to `api` instead (only when nothing was sent, so an order is
   never made twice).
 - A key revoked in Integrations stops working in `brown-engine` within 30 seconds.
-- Kitchen print slips from BROWN orders reach the store's LOK Print within about 5 seconds.
+- Kitchen print slips from BROWN orders reach the store's LOK Print at once (copies wake each other through Redis).
 - `LOYALTY_POINT_VALUE` is read by both; set it in `deploy/.env` only (not per container).
 - **Updating:** `cd ~/brown-engine && git pull`, then `cd ~/pos-backend/deploy && docker compose up -d --build`.
+
+## Big server: more copies of the API
+
+One Node.js process uses about one CPU core. On a big server (e.g. 16 cores / 32 GB) run several copies so all
+cores are used. In `deploy/.env`:
+
+```
+API_EXTRA_COPIES=3        # api + 3 = 4 copies for the tills, admin and LOK Print
+BROWN_API_COPIES=2        # copies answering BROWN App checkouts and orders
+API_DB_CONNECTIONS=15     # database connections per api copy
+POSTGRES_MAX_CONNECTIONS=200
+POSTGRES_SHARED_BUFFERS=8GB
+POSTGRES_EFFECTIVE_CACHE_SIZE=20GB
+POSTGRES_SHM_SIZE=1g
+```
+
+Then `docker compose up -d` (the web app too, if you use it: see "Web app on the same server").
+
+How it works:
+
+- `api` stays the main copy: it runs the database migrations, creates the first admin and runs the background jobs
+  (scheduled price changes, the daily summary). `api-copies` are the same image without those.
+- The copies answer to the same name `api`. The web container (nginx) looks the name up and shares requests between
+  all copies; when a copy is restarting, requests go to the others. **Point the tunnel at `http://web:80`**, not
+  straight at `api:3000`, so the sharing is even (Cloudflare's connector keeps its connections to one copy for long).
+- `brown-engine` shares BROWN calls between the `brown-api` copies in turn and skips one that is down.
+- What must be the same on every copy is kept in Redis: rate limits (one count per caller, not one per copy), print
+  wake-ups (a slip added on one copy wakes the store's LOK Print waiting on another), the promotions cache (a change
+  shows on every copy at once) and the BROWN "Sync all stores" progress. If Redis stops, every copy keeps answering;
+  limits then count per copy and promotion changes reach the other copies within 30 seconds.
+- Each copy writes its own log file in `deploy/logs` (`pos-api-<container>.log`, `brown-api-<container>.log`).
+
+Database connections: (1 + `API_EXTRA_COPIES`) × `API_DB_CONNECTIONS` + `BROWN_API_COPIES` × `BROWN_DB_CONNECTIONS`
++ `BROWN_ENGINE_DB_CONNECTIONS` + a few for backups must stay under `POSTGRES_MAX_CONNECTIONS`. With the values above:
+4 × 15 + 2 × 5 + 5 = 75 of 200.
+
+Check: `docker compose ps` shows `api`, `pos-api-copies-1..3` and `pos-brown-api-1..2` running.
 
 ## Logs, Loki and the ML anomaly detector (optional)
 

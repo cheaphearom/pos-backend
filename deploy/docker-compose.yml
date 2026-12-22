@@ -12,7 +12,13 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     # Times are stored in UTC; reports use REPORT_TIMEZONE.
-    command: ["postgres", "-c", "timezone=UTC", "-c", "log_timezone=UTC"]
+    # Connections: api copies + brown-api copies + brown-engine + spare (see API_DB_CONNECTIONS in .env.example).
+    # Memory: POSTGRES_SHARED_BUFFERS ~25% of the server's RAM on a big server (e.g. 8GB on 32 GB).
+    command: ["postgres", "-c", "timezone=UTC", "-c", "log_timezone=UTC",
+              "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}",
+              "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-128MB}",
+              "-c", "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-4GB}"]
+    shm_size: ${POSTGRES_SHM_SIZE:-256m}
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-pos}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
@@ -44,7 +50,8 @@ services:
       PORT: 3000
       # Fault injection is for testing only: always off here (the API also refuses it in production)
       CHAOS_ENABLED: "false"
-      DATABASE_URL: postgresql://${POSTGRES_USER:-pos}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pos}?schema=public
+      # Each API copy has its own pool of API_DB_CONNECTIONS
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pos}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pos}?schema=public&connection_limit=${API_DB_CONNECTIONS:-15}&pool_timeout=10
       REDIS_URL: redis://redis:6379
       TRUST_PROXY: ${TRUST_PROXY:-1}
       # JSON logs: deploy/logs on the server (rotated daily / at LOG_MAX_MB); Alloy ships them to Loki
@@ -62,6 +69,40 @@ services:
     # Only reachable from this computer (for checking); the public way in is the tunnel.
     ports:
       - "127.0.0.1:${API_PORT:-3000}:3000"
+
+  # More copies of the API for a big server (API_EXTRA_COPIES in .env, 0 = none). Each Node.js process uses one
+  # CPU core, so on 16 cores run 3 extra copies. They answer the same requests as api: the name "api" points at all
+  # of them and the web server (nginx) shares requests between them. They run no migrations and no background jobs
+  # (api does both), and share rate limits, print wake-ups and caches through Redis.
+  api-copies:
+    image: pos-api:local
+    pull_policy: never
+    restart: unless-stopped
+    command: ["node", "dist/main.js"]
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      APP_ROLE: api
+      BACKGROUND_JOBS: "false"
+      CHAOS_ENABLED: "false"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pos}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pos}?schema=public&connection_limit=${API_DB_CONNECTIONS:-15}&pool_timeout=10
+      REDIS_URL: redis://redis:6379
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      LOG_DIR: /app/logs
+      LOG_NAME: pos-api
+      # each copy writes its own log file (pos-api-<container>.log)
+      LOG_PER_COPY: "true"
+    volumes:
+      - ./logs:/app/logs
+    deploy:
+      replicas: ${API_EXTRA_COPIES:-0}
+    networks:
+      default:
+        aliases: [api]
+    depends_on:
+      api:
+        condition: service_healthy
 
   # BROWN App calls: brown-engine (Go, github.com/cheaphearom/brown-engine, cloned next to pos-backend) checks the
   # API key and the limit, answers member balances and order status from the database, and passes quotes and
@@ -90,6 +131,9 @@ services:
     image: pos-api:local
     pull_policy: never
     restart: unless-stopped
+    # BROWN_API_COPIES in .env (2 on a 16-core server); brown-engine shares calls between them
+    deploy:
+      replicas: ${BROWN_API_COPIES:-1}
     # No migrations or first admin here: api does that, and this copy starts after api is healthy.
     command: ["node", "dist/main.js"]
     env_file: .env
@@ -107,6 +151,7 @@ services:
       TRUST_PROXY: ${BROWN_API_TRUST_PROXY:-2}
       LOG_DIR: /app/logs
       LOG_NAME: brown-api
+      LOG_PER_COPY: "true"
       DETECTOR_URL: http://ml-detector:8000
       DETECTOR_API_KEY: ${DETECTOR_API_KEY:-}
     volumes:

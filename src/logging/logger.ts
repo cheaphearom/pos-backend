@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
+import { hostname } from 'node:os';
 import { LoggerService } from '@nestjs/common';
 import { AsyncLocalStorage } from 'async_hooks';
 import pino, { Logger as Pino } from 'pino';
@@ -99,7 +100,7 @@ function buildRoot(): Root {
   let file: RotatingFile | null = null;
   if (toFile) {
     try {
-      file = new RotatingFile(dir, process.env.LOG_NAME || 'pos-api', {
+      file = new RotatingFile(dir, logFileName(), {
         maxBytes: Number(process.env.LOG_MAX_MB || 100) * 1024 * 1024,
         maxFiles: Number(process.env.LOG_MAX_FILES || 14),
       });
@@ -156,6 +157,13 @@ export function writeLog(level: Level, text: string, fields: Fields = {}, opts: 
 }
 
 type EventListener = (event: string, fields: Fields) => void;
+/** Log file name. With several copies of one service (LOG_PER_COPY=true) each adds its container name, so two
+ *  copies never write the same file. */
+function logFileName(): string {
+  const name = process.env.LOG_NAME || 'pos-api';
+  return process.env.LOG_PER_COPY === 'true' ? `${name}-${hostname()}` : name;
+}
+
 const eventListeners = new Set<EventListener>();
 
 /** Called for every logged line that has an `event` (used by the in-memory monitoring metrics). */
