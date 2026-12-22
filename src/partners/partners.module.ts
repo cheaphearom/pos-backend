@@ -2,10 +2,12 @@
 // Proprietary and confidential: see the LICENSE file.
 /**
  * Delivery partners (Grab, foodpanda, Nham24...): their orders are entered at the POS with the partner's order
- * number, priced with the partner's prices (per store group) and paid by the partner, who settles later.
+ * number, priced with the DP-P price group (the same in every store; a product without a DP-P price: the store's
+ * walk-in price) and paid by the partner, who settles later. Each store picks the partners it sells on (Stores page).
  * Each partner keeps a commission (% of what it pays); head office records the partner's payouts and sees one
  * balance per partner, all stores together.
- * Managing partners, their prices, commissions and payouts: super admins, and admins a super admin allowed "pricing".
+ * Managing partners, commissions and payouts: super admins, and admins a super admin allowed "pricing". Partner
+ * prices are set on the DP-P price group (Price groups / product prices).
  */
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, Module, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -19,7 +21,6 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ProductsModule } from '../products/products.module';
 import { ProductsService } from '../products/products.service';
 import { setUnlisted } from './group-partners';
-import { writePartnerPrices } from './partner-pricing';
 import { COMMISSION_SQL, OWED_SQL } from './settlement';
 
 const upper = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().toUpperCase() : value);
@@ -43,9 +44,9 @@ export class PartnerDto {
   @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100)
   commissionPercent?: number;
 
-  /** The store groups that work with the new partner (left out: every group) */
-  @IsOptional() @IsArray() @ArrayMaxSize(500) @IsUUID('all', { each: true })
-  groupIds?: string[];
+  /** The stores that sell on the new partner (left out: every active store; empty: none yet) */
+  @IsOptional() @IsArray() @ArrayMaxSize(2000) @IsUUID('all', { each: true })
+  storeIds?: string[];
 }
 
 export class UpdatePartnerDto {
@@ -82,41 +83,12 @@ export class PayoutDto {
   note?: string;
 }
 
-export class PartnerSizePriceDto {
-  @IsUUID()
-  optionId: string;
-
-  /** null = the partner does not offer this size */
-  @ValidateIf((_, v) => v !== null) @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0)
-  price: number | null;
-}
-
-export class PartnerPriceRowDto {
-  @IsUUID()
-  partnerId: string;
-
-  @IsUUID()
-  groupId: string;
-
-  /** Products without sizes: the partner's price in this group (null = the walk-in price) */
-  @IsOptional() @ValidateIf((_, v) => v !== null) @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0)
-  price?: number | null;
-
-  /** Products with sizes: every size's full price (null for all = the walk-in prices) */
-  @IsOptional() @IsArray() @ArrayMaxSize(20) @ValidateNested({ each: true }) @Type(() => PartnerSizePriceDto)
-  sizes?: PartnerSizePriceDto[] | null;
-
-  /** false = the partner does not sell the product in this group (its prices are kept); left out = unchanged */
-  @IsOptional() @IsBoolean()
-  sold?: boolean;
-}
-
 /** Products a partner sells or not, in one store group or in every group that works with it */
 export class SetPartnerItemsDto {
   @IsUUID()
   partnerId: string;
 
-  /** null or left out: every store group that works with the partner */
+  /** null or left out: every store group with a store that sells on the partner */
   @IsOptional() @ValidateIf((_, v) => v !== null) @IsUUID()
   groupId?: string | null;
 
@@ -127,9 +99,22 @@ export class SetPartnerItemsDto {
   sold: boolean;
 }
 
-export class SetPartnerPricesDto {
-  @IsArray() @ArrayMaxSize(1000) @ValidateNested({ each: true }) @Type(() => PartnerPriceRowDto)
-  rows: PartnerPriceRowDto[];
+/** Where a partner does not sell a product: one row per partner and store group */
+export class PartnerSoldRowDto {
+  @IsUUID()
+  partnerId: string;
+
+  @IsUUID()
+  groupId: string;
+
+  /** false = the partner does not sell the product in this group's stores */
+  @IsBoolean()
+  sold: boolean;
+}
+
+export class SetPartnerSoldDto {
+  @IsArray() @ArrayMaxSize(1000) @ValidateNested({ each: true }) @Type(() => PartnerSoldRowDto)
+  rows: PartnerSoldRowDto[];
 }
 
 const isUnique = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
@@ -159,26 +144,26 @@ export class PartnersController {
   list() {
     return this.prisma.deliveryPartner.findMany({
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-      select: { ...partnerSelect, groups: { select: { group: { select: { id: true, code: true, name: true } } }, orderBy: { group: { name: 'asc' } } }, _count: { select: { sales: true, prices: true, unlisted: true } } },
-    }).then((rows) => rows.map(({ _count, groups, ...p }) => ({ ...p, groups: groups.map((g) => g.group), sales: _count.sales, prices: _count.prices, unlisted: _count.unlisted })));
+      select: { ...partnerSelect, stores: { select: { store: { select: { id: true, code: true, name: true } } }, orderBy: { store: { code: 'asc' } } }, _count: { select: { sales: true, unlisted: true } } },
+    }).then((rows) => rows.map(({ _count, stores, ...p }) => ({ ...p, stores: stores.map((x) => x.store), sales: _count.sales, unlisted: _count.unlisted })));
   }
 
   @Roles(Role.SUPER_ADMIN) @Permission('pricing')
   @Post()
   async create(@CurrentPrincipal() p: Principal, @Body() dto: PartnerDto) {
     try {
-      const groups = await this.prisma.storeGroup.findMany({ where: dto.groupIds ? { id: { in: dto.groupIds } } : {}, select: { id: true, code: true } });
-      if (dto.groupIds && groups.length !== new Set(dto.groupIds).size) throw new BadRequestException('Store group not found');
+      const stores = await this.prisma.store.findMany({ where: dto.storeIds ? { id: { in: dto.storeIds } } : { isActive: true }, select: { id: true, code: true } });
+      if (dto.storeIds && stores.length !== new Set(dto.storeIds).size) throw new BadRequestException('Store not found');
       const row = await this.prisma.deliveryPartner.create({
         data: {
           code: dto.code, name: dto.name.trim(), isActive: dto.isActive ?? true, sortOrder: dto.sortOrder ?? 0, commissionPercent: dto.commissionPercent ?? 0,
-          groups: { create: groups.map((g) => ({ groupId: g.id })) },
+          stores: { create: stores.map((x) => ({ storeId: x.id })) },
         },
         select: adminSelect,
       });
       this.audit.add(p, {
         action: 'PARTNER_CREATED', entityType: 'delivery_partner', entityId: row.code,
-        summary: `Delivery partner ${row.code} "${row.name}" added${dto.commissionPercent ? `, commission ${dto.commissionPercent}%` : ''}, store groups: ${groups.map((g) => g.code).join(', ') || 'none'}`,
+        summary: `Delivery partner ${row.code} "${row.name}" added${dto.commissionPercent ? `, commission ${dto.commissionPercent}%` : ''}, stores: ${stores.length > 10 ? `${stores.length} stores` : stores.map((x) => x.code).join(', ') || 'none'}`,
       });
       return { ...row, commissionPercent: Number(row.commissionPercent) };
     } catch (e) {
@@ -216,11 +201,7 @@ export class PartnersController {
     const row = await this.find(id);
     if (await this.prisma.sale.count({ where: { partnerId: id } })) throw new ConflictException(`${row.code} has sales: turn it off instead of deleting it`);
     if (await this.prisma.partnerPayout.count({ where: { partnerId: id } })) throw new ConflictException(`${row.code} has payouts: turn it off instead of deleting it`);
-    const productIds = (await this.prisma.partnerPrice.findMany({ where: { partnerId: id }, select: { productId: true } })).map((r) => r.productId);
-    await this.prisma.$transaction(async (tx) => {
-      await tx.deliveryPartner.delete({ where: { id } });
-      if (productIds.length) await tx.product.updateMany({ where: { id: { in: productIds } }, data: { updatedAt: new Date() } });
-    });
+    await this.prisma.deliveryPartner.delete({ where: { id } });
     this.audit.add(p, { action: 'PARTNER_DELETED', entityType: 'delivery_partner', entityId: row.code, summary: `Delivery partner ${row.code} "${row.name}" deleted` });
     return { deleted: true };
   }
@@ -299,54 +280,31 @@ export class PartnersController {
   }
 
   /**
-   * A product's partner prices in every store group. price / sizes null = the group's walk-in price.
-   * sizes: the product's sizes (empty when it has none); a sized product's partner row has a full price per size.
+   * Where the partners sell a product: the partners, the store groups with a store selling on each partner, and the
+   * groups where a partner does not sell it. Its partner price is set on the DP-P price group.
    */
   @Roles(Role.SUPER_ADMIN) @Permission('pricing')
   @Get('products/:productId')
-  async productPrices(@Param('productId', ParseUUIDPipe) productId: string) {
+  async productSold(@Param('productId', ParseUUIDPipe) productId: string) {
     const product = await this.prisma.product.findUnique({ where: { id: productId }, select: { id: true } });
     if (!product) throw new NotFoundException('Product not found');
-    const size = await this.products.sizeGroup(productId);
-    const [partners, prices, options, links, unlisted] = await Promise.all([
+    const [partners, links, unlisted] = await Promise.all([
       this.prisma.deliveryPartner.findMany({ orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], select: partnerSelect }),
-      this.prisma.partnerPrice.findMany({ where: { productId }, select: { partnerId: true, groupId: true, price: true } }),
-      size ? this.prisma.partnerOption.findMany({ where: { productId, option: { groupId: size.id } }, select: { partnerId: true, groupId: true, optionId: true, priceDelta: true } }) : [],
-      this.prisma.storeGroupPartner.findMany({ select: { groupId: true, partnerId: true } }),
+      this.groupLinks(),
       this.prisma.partnerUnlisted.findMany({ where: { productId }, select: { partnerId: true, groupId: true } }),
     ]);
     const groupPartners: Record<string, string[]> = {};
     for (const l of links) (groupPartners[l.groupId] ??= []).push(l.partnerId);
-    const keys = new Set([...prices, ...options].map((r) => `${r.partnerId}|${r.groupId}`));
-    return {
-      sizes: size?.options.map((o) => ({ id: o.id, name: o.name })) ?? [],
-      partners,
-      /** the partners each store group works with (the table shows only those) */
-      groupPartners,
-      /** where the partner does not sell the product */
-      unlisted,
-      rows: [...keys].map((k) => {
-        const [partnerId, groupId] = k.split('|');
-        const p = prices.find((x) => x.partnerId === partnerId && x.groupId === groupId);
-        const own = options.filter((x) => x.partnerId === partnerId && x.groupId === groupId);
-        const base = p ? Number(p.price) : null;
-        return {
-          partnerId, groupId, price: base,
-          sizes: size && own.length && base !== null
-            ? Object.fromEntries(size.options.map((o) => { const r = own.find((x) => x.optionId === o.id); return [o.id, r ? r2(base + Number(r.priceDelta)) : null]; }))
-            : null,
-        };
-      }),
-    };
+    return { partners, groupPartners, unlisted };
   }
 
-  /** Sets partner prices of a product (only the rows sent; null = back to the walk-in price). */
+  /** Switches a product on or off for partners in store groups */
   @Roles(Role.SUPER_ADMIN) @Permission('pricing')
   @Put('products/:productId')
-  async setProductPrices(@CurrentPrincipal() p: Principal, @Param('productId', ParseUUIDPipe) productId: string, @Body() dto: SetPartnerPricesDto) {
+  async setProductSold(@CurrentPrincipal() p: Principal, @Param('productId', ParseUUIDPipe) productId: string, @Body() dto: SetPartnerSoldDto) {
     const product = await this.prisma.product.findUnique({ where: { id: productId }, select: { sku: true, name: true, isIngredient: true } });
     if (!product) throw new NotFoundException('Product not found');
-    if (product.isIngredient) throw new BadRequestException('Ingredients have no selling price');
+    if (product.isIngredient) throw new BadRequestException('Ingredients are not sold');
     const [partners, groups] = await Promise.all([
       this.prisma.deliveryPartner.findMany({ where: { id: { in: dto.rows.map((r) => r.partnerId) } }, select: { id: true, code: true } }),
       this.prisma.storeGroup.findMany({ where: { id: { in: dto.rows.map((r) => r.groupId) } }, select: { id: true, code: true } }),
@@ -354,41 +312,40 @@ export class PartnersController {
     const pc = new Map(partners.map((x) => [x.id, x.code])), gc = new Map(groups.map((x) => [x.id, x.code]));
     if (dto.rows.some((r) => !pc.has(r.partnerId))) throw new BadRequestException('Delivery partner not found');
     if (dto.rows.some((r) => !gc.has(r.groupId))) throw new BadRequestException('Store group not found');
-    const links = new Set((await this.prisma.storeGroupPartner.findMany({ where: { groupId: { in: dto.rows.map((r) => r.groupId) } }, select: { groupId: true, partnerId: true } })).map((l) => `${l.groupId}|${l.partnerId}`));
-    const off = dto.rows.find((r) => !links.has(`${r.groupId}|${r.partnerId}`));
-    if (off) throw new BadRequestException(`Store group ${gc.get(off.groupId)} does not work with ${pc.get(off.partnerId)}`);
-    const size = await this.products.sizeGroup(productId);
-    const sizeIds = new Set(size?.options.map((o) => o.id) ?? []);
-    for (const r of dto.rows) {
-      if (r.sizes?.length && !size) throw new BadRequestException(`${product.name} has no sizes`);
-      if (r.sizes?.some((s) => !sizeIds.has(s.optionId))) throw new BadRequestException('Unknown size for this product');
-    }
     await this.prisma.$transaction(async (tx) => {
-      await writePartnerPrices(tx, productId, size, dto.rows);
-      for (const r of dto.rows) if (r.sold !== undefined) await setUnlisted(tx, r.partnerId, [r.groupId], [productId], r.sold);
+      for (const r of dto.rows) await setUnlisted(tx, r.partnerId, [r.groupId], [productId], r.sold);
     });
     this.audit.add(p, {
-      action: 'PARTNER_PRICES_CHANGED', entityType: 'product', entityId: product.sku,
-      summary: `${product.name}: ${dto.rows.map((r) => `${pc.get(r.partnerId)}·${gc.get(r.groupId)} ${describe(r)}`).join(', ')}`.slice(0, 500),
+      action: 'PARTNER_ITEMS_CHANGED', entityType: 'product', entityId: product.sku,
+      summary: `${product.name}: ${dto.rows.map((r) => `${pc.get(r.partnerId)}·${gc.get(r.groupId)} ${r.sold ? 'sold' : 'not sold'}`).join(', ')}`.slice(0, 500),
       details: { rows: dto.rows },
     });
-    return this.productPrices(productId);
+    return this.productSold(productId);
   }
 
-  /** Products the partner sells or not: in one store group, or in every group that works with the partner */
+  /** Store group × partner pairs where at least one store of the group sells on the partner */
+  private async groupLinks() {
+    const rows = await this.prisma.storePartner.findMany({ where: { store: { groupId: { not: null } } }, select: { partnerId: true, store: { select: { groupId: true } } } });
+    const seen = new Set<string>();
+    const out: { groupId: string; partnerId: string }[] = [];
+    for (const r of rows) {
+      const k = `${r.store.groupId}|${r.partnerId}`;
+      if (!seen.has(k)) { seen.add(k); out.push({ groupId: r.store.groupId!, partnerId: r.partnerId }); }
+    }
+    return out;
+  }
+
+  /** Products the partner sells or not: in one store group, or in every group with a store selling on the partner */
   @Roles(Role.SUPER_ADMIN) @Permission('pricing')
   @Put('items')
   async setItems(@CurrentPrincipal() p: Principal, @Body() dto: SetPartnerItemsDto) {
     const partner = await this.find(dto.partnerId);
-    const links = await this.prisma.storeGroupPartner.findMany({ where: { partnerId: partner.id, ...(dto.groupId && { groupId: dto.groupId }) }, select: { group: { select: { id: true, code: true } } } });
-    if (dto.groupId && !links.length) {
-      const g = await this.prisma.storeGroup.findUnique({ where: { id: dto.groupId }, select: { code: true } });
-      throw new BadRequestException(g ? `Store group ${g.code} does not work with ${partner.code}` : 'Store group not found');
-    }
-    if (!links.length) throw new BadRequestException(`No store group works with ${partner.code}`);
+    const groupIds = dto.groupId ? [dto.groupId] : (await this.groupLinks()).filter((l) => l.partnerId === partner.id).map((l) => l.groupId);
+    const groups = await this.prisma.storeGroup.findMany({ where: { id: { in: groupIds } }, select: { id: true, code: true } });
+    if (dto.groupId && !groups.length) throw new BadRequestException('Store group not found');
+    if (!groups.length) throw new BadRequestException(`No store group has a store selling on ${partner.code}`);
     const products = await this.prisma.product.findMany({ where: { id: { in: dto.productIds }, isIngredient: false }, select: { id: true, sku: true, name: true } });
     if (!products.length) throw new BadRequestException('Choose products for sale (not ingredients)');
-    const groups = links.map((l) => l.group);
     const changed = await this.prisma.$transaction((tx) => setUnlisted(tx, partner.id, groups.map((g) => g.id), products.map((x) => x.id), dto.sold), { timeout: 120_000 });
     const where = groups.map((g) => g.code).join(', ');
     this.audit.add(p, {
@@ -404,13 +361,6 @@ export class PartnersController {
     if (!row) throw new NotFoundException('Delivery partner not found');
     return row;
   }
-}
-
-function describe(r: PartnerPriceRowDto) {
-  if (r.sold === false) return 'not sold';
-  const sized = r.sizes?.filter((s) => s.price !== null);
-  if (sized?.length) return sized.map((s) => `$${s.price!.toFixed(2)}`).join('/');
-  return r.price === null || r.price === undefined ? 'walk-in price' : `$${r.price.toFixed(2)}`;
 }
 
 @Module({

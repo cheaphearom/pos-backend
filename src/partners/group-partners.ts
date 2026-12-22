@@ -1,24 +1,22 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
 /**
- * Which delivery partners a store group works with, and the products a partner does not sell in a group.
- *  - A store in a group takes orders only from the group's partners. A store without a group takes every partner's
- *    orders (it has no partner prices either: the walk-in price).
+ * Which delivery partners a store sells on, and the products a partner does not sell in a store group.
+ *  - Each store picks its partners (Stores page). None: the store takes no partner orders.
  *  - A product is sold on every partner unless it has a "not sold" row for that partner in the store's group.
  */
 import { Prisma } from '@prisma/client';
 
-type Db = Pick<Prisma.TransactionClient, 'storeGroupPartner' | 'partnerUnlisted'>;
+type Db = Pick<Prisma.TransactionClient, 'storePartner' | 'partnerUnlisted'>;
 
-/** The partners a store group works with; null = no group (every partner). */
-export async function groupPartnerIds(db: Db, groupId: string | null | undefined): Promise<Set<string> | null> {
-  if (!groupId) return null;
-  const rows = await db.storeGroupPartner.findMany({ where: { groupId }, select: { partnerId: true } });
+/** The partners a store sells on */
+export async function storePartnerIds(db: Pick<Db, 'storePartner'>, storeId: string): Promise<Set<string>> {
+  const rows = await db.storePartner.findMany({ where: { storeId }, select: { partnerId: true } });
   return new Set(rows.map((r) => r.partnerId));
 }
 
 /** The products (of those given) the partner does not sell in the group */
-export async function unlistedFor(db: Db, partnerId: string, groupId: string | null | undefined, productIds: string[]): Promise<Set<string>> {
+export async function unlistedFor(db: Pick<Db, 'partnerUnlisted'>, partnerId: string, groupId: string | null | undefined, productIds: string[]): Promise<Set<string>> {
   if (!groupId || !productIds.length) return new Set();
   const rows = await db.partnerUnlisted.findMany({ where: { partnerId, groupId, productId: { in: productIds } }, select: { productId: true } });
   return new Set(rows.map((r) => r.productId));
@@ -46,13 +44,17 @@ export async function setUnlisted(tx: Prisma.TransactionClient, partnerId: strin
   return ids;
 }
 
-/** Sets the partners of a store group; returns the partners added and removed. */
-export async function setGroupPartners(tx: Prisma.TransactionClient, groupId: string, partnerIds: string[]) {
-  const before = new Set((await tx.storeGroupPartner.findMany({ where: { groupId }, select: { partnerId: true } })).map((r) => r.partnerId));
+/**
+ * Sets the partners a store sells on; returns the partners added and removed. Bumps the store's products so its
+ * POS reloads the partner list.
+ */
+export async function setStorePartners(tx: Prisma.TransactionClient, storeId: string, partnerIds: string[]) {
+  const before = new Set((await tx.storePartner.findMany({ where: { storeId }, select: { partnerId: true } })).map((r) => r.partnerId));
   const want = new Set(partnerIds);
   const added = [...want].filter((id) => !before.has(id));
   const removed = [...before].filter((id) => !want.has(id));
-  if (removed.length) await tx.storeGroupPartner.deleteMany({ where: { groupId, partnerId: { in: removed } } });
-  if (added.length) await tx.storeGroupPartner.createMany({ data: added.map((partnerId) => ({ groupId, partnerId })), skipDuplicates: true });
+  if (removed.length) await tx.storePartner.deleteMany({ where: { storeId, partnerId: { in: removed } } });
+  if (added.length) await tx.storePartner.createMany({ data: added.map((partnerId) => ({ storeId, partnerId })), skipDuplicates: true });
+  if (added.length || removed.length) await tx.inventory.updateMany({ where: { storeId }, data: { updatedAt: new Date() } });
   return { added, removed };
 }

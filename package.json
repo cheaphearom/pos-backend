@@ -15,8 +15,6 @@
     "test:store-groups": "node test/store-groups.mjs",
     "test:partners": "node test/partners.mjs",
     "test:option-types": "node test/option-types.mjs",
-    "test:sale-type-prices": "node test/sale-type-prices.mjs",
-    "test:group-partners": "node test/group-partners.mjs",
     "test:zones": "node test/zones.mjs",
     "test:printers": "node test/printers.mjs",
     "test:print-app": "node test/print-app.mjs",

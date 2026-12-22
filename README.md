@@ -137,19 +137,14 @@ npm run test:option-types
 ```
 
 ```bash
-npm run test:sale-type-prices
-```
-
-```bash
-npm run test:group-partners
+npm run test:price-groups
 ```
 
 `npm test` runs the unit tests (prices, promotions, coupons, recipes, riel rounding, KHQR, logging and privacy,
 monitoring, fault injection). `npm run test:smoke` is the end-to-end test of the whole API (about 300 checks); it
 needs the API running on fresh demo data (`npm run db:reset`), and so does `npm run test:stores` (products per
-store). `npm run test:store-groups` (prices by store group) `npm run test:partners` (delivery partners) `npm run test:option-types`
-(size / modifier / add-on) `npm run test:sale-type-prices` (dine-in / take-away / BROWN APP prices) `npm run test:price-groups` (price groups) `npm run test:group-partners` (partners per
-store group, products not sold on a partner) `npm run test:zones` (zones and zone managers) and `npm run test:member-types` (member types and deals limited to them) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
+store). `npm run test:store-groups` (store groups and their price group) `npm run test:partners` (delivery partners) `npm run test:option-types`
+(size / modifier / add-on) `npm run test:price-groups` (shared price groups, ALL-P, DP-P, BROWN APP, the partners each store sells on) `npm run test:zones` (zones and zone managers) and `npm run test:member-types` (member types and deals limited to them) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
 (`npm run test:monitor` there checks the System monitor page).
 
 The anomaly detector's tests are in the ml-detector repository.
@@ -162,46 +157,63 @@ There is one product list for all stores, and each store sells only its own prod
 - `isListed`: the store sells the product. Off = not on its POS, menu, product list or stock page; a new sale is
   refused (a sale already made offline is still accepted). The stock is kept.
 
-Prices are not set per store: see **Prices by store group** below. A store price sent as `priceOverride` is
+Prices are not set per store: see **Price groups and store groups** below. A store price sent as `priceOverride` is
 refused (400).
 
 A new product is sold in the stores given in `stores` (`[{ "storeId" }]`), or in every store when it is
 left out (as before, so integrations keep working). A new store sells every active product, or the same products
-as another store and joins the same store group (`copyProductsFrom`). `GET /products?storeId=…&listing=listed|unlisted`
+as another store, joins the same store group and sells on the same delivery partners (`copyProductsFrom`). `GET /products?storeId=…&listing=listed|unlisted`
 lists what a store sells or does not sell. Receiving or transferring stock of a product into a store that has never
 had it also lists it there.
 
 ## Price groups and store groups
 
-A **price group** is a price list (product prices, size prices and add-on prices). There are two kinds:
+Prices are set **only on price groups**: never on a store group, a store or a delivery partner. A **price group** is a
+price list (product prices, size prices and add-on prices). There are four kinds:
 
-- **Store price groups** (e.g. ROASTERY PARK): each one is used by **one store group** at most, and sets the walk-in
-  price in every store of that group. A store group without a price group, and a store without a group, sell at the
-  normal prices.
-- **BROWN APP** (code `APP`, made by the update, cannot be deleted or given to a store group): the prices for every
-  BROWN App and online order in every store.
+| Kind | Code | What it prices | Can be deleted |
+|---|---|---|---|
+| `STORE` | e.g. `AIRPORT-P` | walk-in sales in the stores of the store groups that select it | yes |
+| `ALL` | `ALL-P` | walk-in sales in stores whose store group selects no price group (or with no store group), and every product missing in the selected price group | no |
+| `PARTNER` | `DP-P` | delivery partner orders (Grab, foodpanda...), the same price for every partner, in every store | no |
+| `APP` | `APP` (BROWN APP) | BROWN App and online orders, in every store | no |
 
-Stores that share one price list are put in a **store group** (e.g. CITY · City stores, TOUR · Tourist area).
-Each store is in at most one group; each group has a unique short `code`, a `name` and its price group.
+A **store group** (e.g. `AIRPORT-S`) **selects** a price group (`STORE` or ALL-P; never DP-P or BROWN APP). Several
+store groups can select the same one (e.g. `AIRPORT-S` → `AIRPORT-P`, `BROWN-ROASTERY` → `ALL-P`). Each store is in
+at most one store group.
 
-- `GET/POST/PATCH/DELETE /price-groups` (Pricing → Price groups): list with the store group and price counts,
-  create (`code`, `name`, `note`, `storeGroupId`), rename or move to another store group (`storeGroupId: null` = none),
-  delete (the store group goes back to normal prices). A price group already used by another store group is refused (`409`).
-- A product's price in a price group (and its size prices) is set on the product screen, or with
+Price order:
+
+- **Walk-in** (till, dine-in, take-away): the store group's price group → ALL-P → the product's normal price.
+- **Delivery partner order**: DP-P → the store's walk-in price. Only on partners the store sells on (see below).
+- **BROWN App / online order**: BROWN APP → the store's walk-in price.
+
+For sized drinks and add-ons the same order applies per option group: the price group's size / add-on rows, else
+ALL-P's, else the option's own price.
+
+- `GET/POST/PATCH/DELETE /price-groups` (Pricing → Price groups): each with its `kind`, `system` (ALL-P, DP-P, BROWN
+  APP), the `storeGroups` that select it, its store count (ALL-P: also stores using it without selecting it) and price
+  counts. Create and rename take `code`, `name`, `note`. Deleting a walk-in price group sends its store groups to
+  ALL-P; ALL-P, DP-P and BROWN APP cannot be deleted (`400`).
+- A product's price in each price group (and its size prices) is set on the product screen, or with
   `PUT /store-groups/products/{productId}` and `PUT /products/{id}/size-prices` (`groupId` = the price group id; a
-  store group id still works and means its price group). No price = the normal selling price. Bulk price changes
-  (`scope: GROUP`) take a price group.
-- `GET/POST/PATCH/DELETE /store-groups` (with `priceGroupId`), and `PUT /store-groups/stores/{storeId}` to put a store
-  in a group (or take it out). When the store's old prices differ from the group's, `GET /store-groups/{id}/join-preview`
-  lists them and `keepStorePrices` chooses which ones the group takes.
-- A store price group's prices are copied into each member store's `inventory.price_override` and `product_options`
-  rows (a database trigger and `GroupPricingService.sync`), so the POS, sales and online ordering read them as before.
-- The update (`20261226090000_price_groups`) makes one price group per existing store group with its prices, and moves
-  the old App sale type prices into BROWN APP (where store groups had different App prices, the one with the most
-  stores wins).
-- Price order for a BROWN App / online order: **BROWN APP → the store's price group → normal price**. At the till:
-  delivery partner price → dine-in / take-away price → the store's price group → normal price.
-- The BROWN menu sync writes BROWN's prices into the store group's price group (walk-in), not into BROWN APP.
+  store group id still works and means the price group it selects, or ALL-P). `null` = no own price (falls back as
+  above). Bulk price changes take `scope: ALL` or `scope: GROUP` with a price group; the old `scope: PARTNER` now
+  means DP-P, and the old `scope: STORE` the store's price group.
+- `GET/POST/PATCH/DELETE /store-groups` (with `priceGroupId`; `null` = ALL-P), and `PUT /store-groups/stores/{storeId}`
+  to put a store in a group (or take it out: ALL-P). `GET /store-groups/{id}/join-preview?storeId=` lists the products
+  whose price changes; the store simply takes the group's prices (nothing is copied from the store).
+- Each store's walk-in prices are copied into its `inventory.price_override` (database trigger) and `product_options`
+  rows (`GroupPricingService.sync`), so the POS, sales and online ordering read them as before. DP-P and BROWN APP
+  are read at the sale; the POS catalogue carries them as `partnerPrice` and `appPrice`.
+- The update (`20261230090000_price_group_kinds`, `20261230090100_shared_price_groups`) adds ALL-P and DP-P (empty),
+  lets store groups share a price group, gives each store the delivery partners of its store group (a store without
+  a group: every active partner), and **removes** the Dine-in / Take-away prices (`sale_type_prices`,
+  `sale_type_options`) and the per-store-group partner prices (`partner_prices`, `partner_options`). Set DP-P prices
+  after the update: until then partner orders sell at the walk-in price. Stores without a group sell at ALL-P (empty
+  at first: the normal price).
+- The BROWN menu sync writes BROWN's prices into the price group the store's group selects (no group, or none
+  selected: ALL-P, shared by every such store), not into BROWN APP.
 
 ## BROWN store sync (Stores > Sync stores)
 
@@ -324,40 +336,19 @@ printers (raw ESC/POS on port 9100): it cuts the paper and opens the cash drawer
   typed passwords, into an Excel file for handing out the logins; the passwords are not stored anywhere else.
 - Test: `npm run test:generate-users` (API on :3000 with seed data).
 
-## Prices by sale type (dine-in, take-away)
-
-In a store group, a product can have its own price for each **sale type**: `DINE_IN` and `TAKEAWAY`, e.g. dine-in
-$2.50, take-away $2.40. App orders use the BROWN APP price group instead (see **Price groups** above), which the same
-screen edits in its BROWN APP column. Its sizes and add-ons can have their own
-sale type prices too; modifiers (sugar, ice) stay free. No sale type price = the group's walk-in price.
-
-- Price order at the POS and at checkout: delivery partner price → sale type price → store group price → normal price.
-- Which sale type a sale uses: an online or BROWN order uses the BROWN APP price group; order type
-  `DINE_IN` / `TAKEAWAY` → that one. Delivery partner orders and other order types (retail, pickup at the counter)
-  use none. A store without a kitchen sends no order type, so it sells at the walk-in price.
-- `GET /sale-type-prices/products/{productId}`: every group's walk-in prices and its rows per sale type.
-  The answer also has `app` (BROWN APP's row). `PUT` the same path with `rows: [{ saleType, groupId, price | sizes[], addons[] }]` (a `saleType: "APP"` row needs no `groupId`) (only the rows sent; `null` =
-  the walk-in price). Super admins, or admins with the "pricing" permission.
-- Stored in `sale_type_prices` (the price; for a sized drink the smallest size) and `sale_type_options` (size and
-  add-on differences). Like delivery partner rows, an option group with rows replaces the walk-in rows of that
-  group, so every option it offers is written; an empty box takes the walk-in price at the time it is saved.
-- The POS catalogue (`/products/catalog`) carries each product's `saleTypePrices` for the store's group, so the till
-  prices the cart offline too and prices it again when the cashier switches between Takeaway and Dine-in.
-- Not yet: bulk price changes, scheduled changes and the price history do not include sale type prices.
-
 ## Drink option types
 
 Each drink option group (`modifier_groups`) has a `type`:
 
 | Type | What it is | Price |
 |---|---|---|
-| `SIZE` | The drink's size (Small / Medium / Large). Only one size group. | Per store group and delivery partner, as before. |
+| `SIZE` | The drink's size (Small / Medium / Large). Only one size group. | Per price group (walk-in, ALL-P, DP-P, BROWN APP). |
 | `MODIFIER` | How the drink is made: sugar, ice, temperature. | Never: a modifier with a price is refused, and the till charges $0. |
-| `ADDON` | Extras the customer pays for: milk, extra shot, syrup. | The option's price, or its store group / partner price. |
+| `ADDON` | Extras the customer pays for: milk, extra shot, syrup. | The option's price, or its price in a price group. |
 
 - `GET /modifiers` returns the type; `POST/PUT /modifiers` take it. Without a type, an edited group keeps its type,
   and a new one is guessed: the group named "Size" is `SIZE`, a group with a price is `ADDON`, otherwise `MODIFIER`.
-- A group cannot become a modifier while any of its options has a price (also a store group, store or partner price).
+- A group cannot become a modifier while any of its options has a price (also a price in a price group).
 - Each sale line's option snapshot has the `type`. `GET /reports/options` gives each group's type (sizes, then
   modifiers, then add-ons) and `addons` (items and extra charged).
 - The migration sorted existing groups: "Size" is `SIZE`, a group with any price is `ADDON`, the rest `MODIFIER`.
@@ -393,12 +384,11 @@ Orders from delivery partners (Grab, foodpanda, Nham24…) are entered at the PO
 
 - **Partners**: `GET /delivery-partners` (every user: the POS shows the active ones);
   `POST`, `PATCH /{id}` (code, name, on/off, order) and `DELETE /{id}` (only without orders; otherwise turn it off).
-- **Partner prices** per store group, including size prices: `GET/PUT /delivery-partners/products/{productId}`
-  (`{ "rows": [{ "partnerId", "groupId", "price" | "sizes" }] }`; `null` = the group's walk-in price).
-  Price of a partner order: **partner × group price → store group price → normal price**. A partner's size rows
-  replace the group's rows for that option group.
+- **Partner prices**: the DP-P price group (see **Price groups**), one price per product for every partner and
+  store, set like any price group. Price of a partner order: **DP-P → the store's walk-in price**. DP-P's size rows
+  replace the store's rows for that option group.
 - **A partner order**: `POST /sales` with `partnerId` and `partnerOrderNo` (required; the same number twice for one
-  partner is refused, except for sales synced from an offline till). The API prices it with the partner's prices
+  partner is refused, except for sales synced from an offline till). The API prices it with the DP-P prices
   and saves it as order type `DELIVERY`. It is paid with the method `DELIVERY_PARTNER` ("Paid by partner"): the
   partner settles later, so it is not counted in the shift's cash. That method is refused on walk-in sales.
 - **No promotions, coupons or member points** on partner orders: the partner sets the price. Promotions are not
@@ -407,19 +397,17 @@ Orders from delivery partners (Grab, foodpanda, Nham24…) are entered at the PO
 - **Refunds** of a partner order go through the partner: the refund method is `DELIVERY_PARTNER` (the default for
   those sales), so no cash leaves the drawer; cash or any other method is refused, and `DELIVERY_PARTNER` is refused
   on walk-in refunds. Voids give back the way the sale was paid, as before.
-- **Which partners each store group works with** (`store_group_partners`): `GET /store-groups` gives each group's
-  `partnerIds`; `POST /store-groups` and `PATCH /store-groups/{id}` take `partnerIds` (a new group without it: every
-  partner; an edit without it: unchanged). `POST /delivery-partners` takes `groupIds` (left out: every group), and
-  `GET /delivery-partners` gives each partner's `groups` and `unlisted` (its "not sold" rows). A store in a group takes
-  orders only from the group's partners: `POST /sales` refuses another partner ("This store does not take GRAB
-  orders"), except sales synced from an offline till. A store without a group takes every partner. Partner prices
-  (one product or bulk) are refused for a group that does not work with the partner. The migration ticked every
-  existing partner on every existing group, so nothing changed until a partner is unticked.
+- **Which partners each store sells on** (`store_partners`): `GET /stores` and `GET /stores/{id}` give each store's
+  `partnerIds`; `POST /stores` and `PATCH /stores/{id}` take `partnerIds` (super admins, admins allowed "stores"; a new
+  store without it: the partners of `copyProductsFrom`, else every active partner). `POST /delivery-partners` takes
+  `storeIds` (left out: every active store), and `GET /delivery-partners` gives each partner's `stores` and
+  `unlisted`. `POST /sales` refuses a partner the store does not sell on ("This store does not take GRAB orders"),
+  except sales synced from an offline till. The POS catalogue's `partners[].available` says which ones the till offers.
 - **Products a partner does not sell** in a store group (`partner_unlisted`; no row = sold):
-  - `PUT /delivery-partners/products/{productId}` rows take `sold: true | false` (prices are kept either way);
-    `GET` gives `unlisted` (`[{ partnerId, groupId }]`) and `groupPartners` (each group's partner ids).
+  - `PUT /delivery-partners/products/{productId}` with `rows: [{ partnerId, groupId, sold }]`; `GET` gives
+    `unlisted` (`[{ partnerId, groupId }]`) and `groupPartners` (the partners each store group has a store on).
   - Bulk: `PUT /delivery-partners/items` with `{ "partnerId", "groupId"?, "productIds", "sold" }` (no `groupId`:
-    every group that works with the partner). Audit action `PARTNER_ITEMS_CHANGED`.
+    every store group with a store selling on the partner). Audit action `PARTNER_ITEMS_CHANGED`.
   - `GET /products?notOnPartnerId=…` lists the products the partner does not sell; every product in `GET /products`
     has `partnerUnlisted` (`[{ partnerId, groupId }]`).
   - `POST /sales` refuses them on that partner's orders ("Not sold on this delivery partner: …"), except sales synced

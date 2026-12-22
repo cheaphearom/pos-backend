@@ -1,11 +1,10 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
-import { groupPartnerIds, unlistedFor } from '../partners/group-partners';
-import { mergeOptions, PartnerSet, partnerPricesFor } from '../partners/partner-pricing';
+import { storePartnerIds, unlistedFor } from '../partners/group-partners';
+import { channelPricesFor, mergeOptions } from '../partners/partner-pricing';
 import { productOptionsFor } from '../modifiers/product-options';
-import { saleTypeOf, saleTypePricesFor } from '../prices/sale-type-pricing';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, Role, SaleType } from '@prisma/client';
+import { Prisma, Role } from '@prisma/client';
 import { ApprovalsService, AuditService } from '../audit/audit.module';
 import { changePoints, valueOfPoints } from '../customers/loyalty';
 import { planPoints, sizeOfLine } from '../customers/item-points';
@@ -129,9 +128,9 @@ export class SalesService {
       // an offline sale already happened: keep it even if the partner was turned off since
       if (!partner.isActive && !offlineAt) throw new BadRequestException(`${partner.code} is turned off`);
       if (!partnerOrderNo) throw new BadRequestException(`Enter the ${partner.code} order number`);
-      // the store's group must work with the partner (an offline sale already happened: kept)
-      const allowed = await groupPartnerIds(this.prisma, store.groupId);
-      if (allowed && !allowed.has(partner.id) && !offlineAt) throw new BadRequestException(`This store does not take ${partner.code} orders`);
+      // the store must sell on the partner (an offline sale already happened: kept)
+      const allowed = await storePartnerIds(this.prisma, store.id);
+      if (!allowed.has(partner.id) && !offlineAt) throw new BadRequestException(`This store does not take ${partner.code} orders`);
       if (dto.onlineOrderId) throw new BadRequestException('An online order cannot be a delivery partner order');
       if (!offlineAt) {
         const dup = await this.prisma.sale.findFirst({ where: { partnerId: partner.id, partnerOrderNo: { equals: partnerOrderNo, mode: 'insensitive' }, status: { not: 'VOIDED' } }, select: { receiptNo: true } });
@@ -141,8 +140,9 @@ export class SalesService {
     if (!partner && dto.payments.some((x) => x.method === 'DELIVERY_PARTNER')) throw new BadRequestException('"Paid by partner" is only for delivery partner orders');
 
     // the sale type sets the price: dine-in, take-away or app (online order); a partner order uses the partner's prices
-    const saleType = saleTypeOf({ partner: !!partner, online: !!dto.onlineOrderId || !!opts.appOrder, orderType: dto.orderType ?? (store.hasKitchen ? 'TAKEAWAY' : 'RETAIL') });
-    const { lines, usage, coupon, priced } = await this.buildPricing({ ...dto, partnerId: partner?.id }, store, offlineAt, { saleType, brown: opts.brown, memberTypeId: opts.memberTypeId });
+    // online and BROWN App orders: BROWN APP prices; partner orders: DP-P; otherwise the store's walk-in price
+    const app = !partner && (!!dto.onlineOrderId || !!opts.appOrder);
+    const { lines, usage, coupon, priced } = await this.buildPricing({ ...dto, partnerId: partner?.id }, store, offlineAt, { online: app, brown: opts.brown, memberTypeId: opts.memberTypeId });
 
     // Cashier controls: a manual discount above the store's limit needs a manager PIN (promotions,
     // coupons and points do not count: they follow their own rules).
@@ -397,7 +397,7 @@ export class SalesService {
     dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId' | 'discount' | 'discountPercent' | 'partnerId'>,
     store: { taxRate: Prisma.Decimal; groupId?: string | null },
     offlineAt?: Date,
-    opts: { online?: boolean; saleType?: SaleType | null; brown?: boolean; memberTypeId?: string | null } = {},
+    opts: { online?: boolean; brown?: boolean; memberTypeId?: string | null } = {},
   ) {
     // Member type (STAFF, ISI…): deals limited to types apply only for the sale's member. BROWN may send the type itself.
     const typeId = opts.memberTypeId !== undefined ? opts.memberTypeId : await memberTypeId(this.prisma, dto.customerId);
@@ -435,11 +435,11 @@ export class SalesService {
 
     // This store's own options per product (sizes with their price, the BROWN options a drink offers)
     const ownOptions = await productOptionsFor(this.prisma, dto.storeId, productIds);
-    // Delivery partner order: the partner's prices in the store's group (none: the walk-in price)
-    // Otherwise the sale type's prices in the group (dine-in, take-away, app; none: the walk-in price)
+    // Delivery partner order: DP-P; app order: BROWN APP (both the same in every store). A product without a price
+    // there, and every other sale: the store's walk-in price (its price group, ALL-P, normal price).
     const partnerSets = dto.partnerId
-      ? await partnerPricesFor(this.prisma, dto.partnerId, store.groupId ?? null, productIds)
-      : await saleTypePricesFor(this.prisma, opts.saleType ?? (opts.online ? 'APP' : null), store.groupId ?? null, productIds);
+      ? await channelPricesFor(this.prisma, 'PARTNER', productIds)
+      : opts.online ? await channelPricesFor(this.prisma, 'APP', productIds) : new Map();
 
     const baseLines = dto.items.map((i) => {
       const prod = byId.get(i.productId)!;
@@ -515,9 +515,9 @@ export class SalesService {
   }
 
   /** Price a basket without saving anything (online ordering shows this before payment). */
-  async quote(dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId'>, opts: { online?: boolean; saleType?: SaleType | null; brown?: boolean; memberTypeId?: string | null } = {}) {
+  async quote(dto: Pick<CreateSaleDto, 'storeId' | 'items' | 'couponCode' | 'customerId'>, opts: { online?: boolean; brown?: boolean; memberTypeId?: string | null } = {}) {
     const store = await this.prisma.store.findUniqueOrThrow({ where: { id: dto.storeId } });
-    const { lines, priced, coupon } = await this.buildPricing(dto, store, undefined, { ...opts, saleType: opts.online ? 'APP' : opts.saleType });
+    const { lines, priced, coupon } = await this.buildPricing(dto, store, undefined, opts);
     return {
       lines: lines.map((l, i) => ({
         productId: l.prod.id, name: l.prod.name, nameKm: l.prod.nameKm, quantity: l.item.quantity, unitPrice: l.unitPrice, modifiers: l.modifiers, note: l.item.note ?? null,

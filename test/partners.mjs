@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
-// API test: delivery partners. Partner prices per store group, partner orders at the POS (order number, partner
+// API test: delivery partners. Partner prices (the DP-P price group), partner orders at the POS (order number, DP-P
 // prices, "Paid by partner"), refunds through the partner, no promotions / coupons / points on partner orders, the catalogue, bulk by partner, the partners report,
 // commission and payouts (balance per partner), X/Z report lines per partner, search by order number, the rider pickup
 // on the kitchen screen and "sold out for delivery partners".
-// Needs the API on :3000 with seed data (PP01 in a group). Cleans up the partner it adds.
+// Needs the API on :3000 with seed data (PP01 in a group). Cleans up the partner it adds and puts DP-P back.
 const API = process.env.API_URL ?? 'http://localhost:3000/api/v1';
 let fails = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
 async function call(method, path, { token, body } = {}) {
@@ -26,6 +26,9 @@ const walkIn = Number(water.price);
 const tax = Number(pp01.taxRate ?? 0);
 const withTax = (n) => Math.round(n * (1 + tax) * 100) / 100;
 const r2 = (n) => Math.round(n * 100) / 100;
+const dpp = (await call('GET', '/price-groups', { token: admin })).j.find((g) => g.kind === 'PARTNER');
+const dppPrice = async () => (await call('GET', `/store-groups/products/${water.id}`, { token: admin })).j.groups.find((g) => g.groupId === dpp.id)?.price ?? null;
+const dppStart = await dppPrice();
 
 // 1. partners
 const code = 'TP' + Date.now().toString().slice(-5);
@@ -34,17 +37,18 @@ ok((await call('POST', '/delivery-partners', { token: admin, body: { code: 'bad 
 ok((await call('POST', '/delivery-partners', { token: admin, body: { code: code + 'X', name: 'x' + code, commissionPercent: 101 } })).s === 400, 'a commission over 100% is refused');
 const partner = (await call('POST', '/delivery-partners', { token: admin, body: { code: code.toLowerCase(), name: 'Test ' + code, commissionPercent: 30 } })).j;
 ok(partner.code === code && partner.isActive && partner.commissionPercent === 30, `partner ${partner.code} added (code in capitals, commission ${partner.commissionPercent}%)`);
+ok((await call('GET', '/stores', { token: admin })).j.find((s) => s.id === pp01.id).partnerIds.includes(partner.id), 'every active store sells on the new partner');
 ok((await call('POST', '/delivery-partners', { token: admin, body: { code, name: 'Other ' + code } })).s === 409, 'same code again is refused');
 const seen = (await call('GET', '/delivery-partners', { token: cashier })).j.find((p) => p.id === partner.id);
 ok(!!seen && seen.commissionPercent === undefined, 'the POS (a cashier) sees the partner list, without the commission');
 
-// 2. partner price for the water in PP01's group
-const set = await call('PUT', `/delivery-partners/products/${water.id}`, { token: admin, body: { rows: [{ partnerId: partner.id, groupId: group.id, price: 1.35 }] } });
-ok(set.s === 200 && set.j.rows.some((r) => r.partnerId === partner.id && r.groupId === group.id && r.price === 1.35), 'partner price set: 1.35');
+// 2. partner price for the water: DP-P, the same for every partner and store
+const set = await call('PUT', `/store-groups/products/${water.id}`, { token: admin, body: { groups: [{ groupId: dpp.id, price: 1.35 }] } });
+ok(set.s === 200 && set.j.groups.find((g) => g.groupId === dpp.id)?.price === 1.35, 'DP-P price set: 1.35');
 const cat = (await call('GET', `/products/catalog?storeId=${pp01.id}`, { token: cashier })).j;
 const cw = cat.products.find((p) => p.id === water.id);
 ok(cat.partners.some((p) => p.id === partner.id), 'the catalogue lists the partners');
-ok(Number(cw.partnerPrices.find((x) => x.partnerId === partner.id)?.price) === 1.35, 'the catalogue has the partner price (offline POS)');
+ok(Number(cw.partnerPrice?.price) === 1.35, 'the catalogue has the DP-P price (offline POS)');
 ok(Number(cw.price) === walkIn, `walk-in price unchanged (${walkIn})`);
 
 // 3. a partner order
@@ -78,11 +82,10 @@ ok(Number(walk.j.subtotal) === walkIn, `a walk-in sale still uses the walk-in pr
 const list = (await call('GET', `/sales?partnerId=${partner.id}`, { token: admin })).j;
 ok(list.meta?.total >= 1 && list.data.every((x) => x.partner?.code === code) && list.data.some((x) => x.id === sale.j.id), `the sales list filters by partner (${list.meta?.total} sales, all ${code})`);
 
-// 4. bulk +10% for the partner in this group (1.35 -> 1.49 / rounded 1.50)
-const bulk = await call('POST', '/products/bulk-price', { token: admin, body: { productIds: [water.id], scope: 'PARTNER', partnerId: partner.id, groupId: group.id, change: { type: 'PERCENT', value: 10 }, round: 0.05 } });
-ok(bulk.s === 200 && bulk.j.rows[0].groups[0].before === 1.35 && bulk.j.rows[0].groups[0].after === 1.5, `bulk +10% for the partner: 1.35 -> ${bulk.j.rows?.[0]?.groups?.[0]?.after}`);
-const after = (await call('GET', `/delivery-partners/products/${water.id}`, { token: admin })).j;
-ok(after.rows.find((r) => r.partnerId === partner.id)?.price === 1.5, 'the partner price is now 1.50');
+// 4. bulk +10% for partners (DP-P): 1.35 -> 1.49 / rounded 1.50
+const bulk = await call('POST', '/products/bulk-price', { token: admin, body: { productIds: [water.id], scope: 'PARTNER', change: { type: 'PERCENT', value: 10 }, round: 0.05 } });
+ok(bulk.s === 200 && bulk.j.rows[0].groups[0].before === 1.35 && bulk.j.rows[0].groups[0].after === 1.5, `bulk +10% for partners: 1.35 -> ${bulk.j.rows?.[0]?.groups?.[0]?.after}`);
+ok(await dppPrice() === 1.5, 'the DP-P price is now 1.50');
 ok(Number((await call('GET', `/products/lookup?code=SKU-0001&storeId=${pp01.id}`, { token: admin })).j.price) === walkIn, 'walk-in price still unchanged');
 
 // 5. the report: what the partner owes
@@ -164,7 +167,7 @@ ok(off.j.isActive === false, 'partner turned off' + (off.s >= 400 ? ': ' + JSON.
 ok((await call('POST', '/sales', { token: cashier, body: body({ partnerOrderNo: orderNo + '2', payments: [{ method: 'DELIVERY_PARTNER', amount: 3 }] }) })).s === 400, 'a turned-off partner takes no new orders');
 const audit = (await call('GET', '/audit?limit=30', { token: admin })).j;
 const actions = (audit.data ?? audit).map((a) => a.action);
-ok(actions.includes('PARTNER_CREATED') && actions.includes('PARTNER_PRICES_CHANGED'), 'audit log: partner added, prices changed');
+ok(actions.includes('PARTNER_CREATED'), 'audit log: partner added');
 
 // clean up: refund the rest of the partner order and void the walk-in sale (keeps local data tidy)
 const v = await call('POST', `/sales/${sale.j.id}/refunds`, { token: admin, body: { items: one(sale), reason: 'partner test' } });
@@ -172,5 +175,7 @@ await call('POST', `/sales/${walk.j.id}/void`, { token: admin, body: { reason: '
 if (v.s < 300) console.log('(test sales refunded / voided)');
 // its prices go too, so the turned-off test partner does not show on the product screen
 await call('PUT', `/delivery-partners/products/${water.id}`, { token: admin, body: { rows: [{ partnerId: partner.id, groupId: group.id, price: null }] } });
+await call('PUT', `/store-groups/products/${water.id}`, { token: admin, body: { groups: [{ groupId: dpp.id, price: dppStart }] } });
+ok(await dppPrice() === dppStart, `DP-P price of the water back to ${dppStart ?? 'none'}`);
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 process.exit(fails ? 1 : 0);
