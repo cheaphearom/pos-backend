@@ -11,7 +11,7 @@
  * - A failed slip is offered again after 5 s, and a job the app took but did not answer within 2 minutes is offered
  *   again; after 3 tries it is marked failed.
  */
-import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Injectable, NotFoundException, Param, ParseUUIDPipe, Post, Query, Req, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Injectable, NotFoundException, Optional, Param, ParseUUIDPipe, Post, Query, Req, UnauthorizedException } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { PrintJobKind, PrintJobStatus, Prisma, Role } from '@prisma/client';
@@ -22,6 +22,7 @@ import { EventEmitter } from 'events';
 import { AuditService } from '../audit/audit.module';
 import { CurrentPrincipal, Public, Roles } from '../common/decorators';
 import { assertStoreAccess, Principal } from '../common/principal';
+import { RedisBus } from '../common/redis';
 import { PrismaService } from '../prisma/prisma.service';
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -35,11 +36,17 @@ const RETRY_MS = 5_000;
 const KEEP_DAYS = 7;
 const MAX_IMAGE = 1_500_000;
 
-/** Wakes a waiting print app as soon as its store gets a job */
+/** Wakes a waiting print app as soon as its store gets a job, also when the job was added on another API copy */
 @Injectable()
 export class PrintQueue {
   private readonly bus = new EventEmitter().setMaxListeners(0);
-  notify(storeId: string) { this.bus.emit(storeId); }
+  constructor(@Optional() private readonly redis?: RedisBus) {
+    this.redis?.on('print:wake', (storeId) => this.bus.emit(storeId));
+  }
+  notify(storeId: string) {
+    this.bus.emit(storeId);
+    this.redis?.publish('print:wake', storeId);
+  }
   wait(storeId: string, ms: number) {
     return new Promise<void>((resolve) => {
       const done = () => { clearTimeout(t); this.bus.off(storeId, done); resolve(); };

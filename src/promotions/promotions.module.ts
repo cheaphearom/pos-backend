@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Injectable, Module, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Injectable, Module, Param, ParseUUIDPipe, Patch, Post, Query, Optional } from '@nestjs/common';
 import { ApiBearerAuth, ApiSecurity, ApiTags, PartialType } from '@nestjs/swagger';
 import { Prisma, PromotionType, Role } from '@prisma/client';
 import { Type } from 'class-transformer';
@@ -10,6 +10,7 @@ import { CurrentPrincipal, Permission, Roles, Scopes } from '../common/decorator
 import { PageQueryDto, pageArgs, toPage } from '../common/pagination';
 import { assertStoreAccess, Principal } from '../common/principal';
 import { AuditService } from '../audit/audit.module';
+import { RedisBus } from '../common/redis';
 import { PrismaService } from '../prisma/prisma.service';
 import { PromoRule, promosFor } from './engine';
 
@@ -109,7 +110,16 @@ export class PromotionsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
-  ) {}
+    @Optional() private readonly redis?: RedisBus,
+  ) {
+    // another API copy changed a promotion: drop this copy's cache too
+    this.redis?.on('promotions:changed', () => this.cache.clear());
+  }
+
+  private clearCache() {
+    this.cache.clear();
+    this.redis?.publish('promotions:changed', '1');
+  }
 
   async list(q: PromotionQueryDto) {
     const where: Prisma.PromotionWhereInput = q.search ? { name: { contains: q.search, mode: 'insensitive' } } : {};
@@ -127,7 +137,7 @@ export class PromotionsService {
   async create(dto: CreatePromotionDto, by?: Principal) {
     this.validate(dto);
     const p = await this.prisma.promotion.create({ data: dto });
-    this.cache.clear();
+    this.clearCache();
     if (by) {
       this.audit.add(by, {
         action: 'PROMOTION_CREATED', entityType: 'promotion', entityId: p.id, storeId: p.storeIds.length === 1 ? p.storeIds[0] : undefined,
@@ -141,7 +151,7 @@ export class PromotionsService {
     const existing = await this.get(id);
     this.validate({ ...toRule(existing), ...dto, value: dto.value ?? Number(existing.value) } as CreatePromotionDto);
     const p = await this.prisma.promotion.update({ where: { id }, data: dto });
-    this.cache.clear();
+    this.clearCache();
     if (by) {
       const before = promoSnapshot(existing);
       const after = promoSnapshot(p);
@@ -161,7 +171,7 @@ export class PromotionsService {
   async remove(id: string, by?: Principal) {
     const existing = await this.prisma.promotion.findUnique({ where: { id } });
     await this.prisma.promotion.delete({ where: { id } });
-    this.cache.clear();
+    this.clearCache();
     if (by && existing) {
       this.audit.add(by, {
         action: 'PROMOTION_DELETED', entityType: 'promotion', entityId: id, storeId: existing.storeIds.length === 1 ? existing.storeIds[0] : undefined,

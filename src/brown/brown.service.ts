@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
-import { UnprocessableEntityException, BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { UnprocessableEntityException, BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { OptionGroupType, Prisma } from '@prisma/client';
 import { createHmac, randomUUID } from 'node:crypto';
 import { ApiLogService } from '../api-log/api-log';
+import { RedisBus } from '../common/redis';
 import { brownConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { PriceHistoryService } from '../prices/price-history.module';
@@ -222,6 +223,11 @@ export interface BrownSyncResult {
 export interface BrownSyncAllRow { store: string; name: string; ok: boolean; items?: number; productsCreated?: number; productsUpdated?: number; optionsUpdated?: number; error?: string }
 
 /** A "sync all stores" run. It runs in the background; the Stores page asks for its progress. */
+/** "Sync all stores" runs are kept in Redis this long, and one run holds the lock at most this long without progress */
+const SYNC_JOB_KEEP_S = 86_400;
+const SYNC_LOCK = 'brown:sync-all:running';
+const SYNC_LOCK_S = 1_800;
+
 export interface BrownSyncAllJob {
   id: string;
   startedAt: string;
@@ -251,6 +257,7 @@ export class BrownService {
     private readonly history: PriceHistoryService,
     private readonly pricing: GroupPricingService,
     private readonly apiLog: ApiLogService,
+    @Optional() private readonly redis?: RedisBus,
   ) {}
 
   /** The address used when the Sync dialog leaves API URL empty. */
@@ -670,51 +677,86 @@ export class BrownService {
     return changed.length;
   }
 
-  /** Starts syncing every active store that has a BROWN store id. Only one run at a time. */
-  startSyncAll(input: BrownSyncAllInput, onDone?: (job: BrownSyncAllJob) => void): Promise<BrownSyncAllJob> | BrownSyncAllJob {
-    const running = [...this.jobs.values()].find((j) => j.running);
-    if (running) return running;
-    return this.prisma.store
-      .findMany({ where: { isActive: true, externalId: { not: null } }, select: { id: true, code: true, name: true }, orderBy: { code: 'asc' } })
-      .then((stores) => {
-        if (!stores.length) throw new BadRequestException('No active store has a BROWN store id yet');
-        const job: BrownSyncAllJob = { id: randomUUID(), startedAt: new Date().toISOString(), finishedAt: null, running: true, total: stores.length, done: 0, stopped: null, results: [] };
-        this.jobs.set(job.id, job);
-        for (const id of [...this.jobs.keys()].slice(0, -5)) this.jobs.delete(id);
-        // the same data_encryption works for every store (it depends on the token and the month)
-        const dataEncryption = input.dataEncryption || brownDataEnc(input.accessToken, input.devKid);
-        void (async () => {
-          let failedInARow = 0;
-          for (const s of stores) {
-            try {
-              const r = await this.sync(s.id, { devKid: input.devKid, accessToken: input.accessToken, dataEncryption, apiUrl: input.apiUrl, username: input.username, groupIds: input.groupIds });
-              job.results.push({ store: s.code, name: s.name, ok: true, items: r.items, productsCreated: r.productsCreated, productsUpdated: r.productsUpdated, optionsUpdated: r.optionsUpdated });
-              failedInARow = 0;
-            } catch (e) {
-              job.results.push({ store: s.code, name: s.name, ok: false, error: (e as Error).message });
-              failedInARow++;
-            }
-            job.done++;
-            // the same error 3 times in a row (BROWN unreachable, token expired...): stop instead of failing every store
-            const last = job.results.slice(-3);
-            if (failedInARow >= 3 && last.every((r) => r.error === last[0].error)) {
-              job.stopped = `Stopped after 3 stores with the same error: ${last[0].error}`;
-              break;
-            }
-          }
-          job.running = false;
-          job.finishedAt = new Date().toISOString();
-          this.log.log(`BROWN sync all: ${job.results.filter((r) => r.ok).length} of ${job.total} stores synced${job.stopped ? ` (${job.stopped})` : ''}`);
-          onDone?.(job);
-        })();
-        return job;
-      });
+  /** Saves a run's progress in Redis, so any API copy can answer "how far is it?" */
+  private saveJob(job: BrownSyncAllJob) {
+    this.redis?.client()?.set(`brown:sync-all:${job.id}`, JSON.stringify(job), 'EX', SYNC_JOB_KEEP_S).catch(() => undefined);
   }
 
-  /** Progress of a "sync all stores" run */
-  syncAllStatus(id: string): BrownSyncAllJob {
-    const job = this.jobs.get(id);
+  private async findJob(id: string): Promise<BrownSyncAllJob | null> {
+    const local = this.jobs.get(id);
+    if (local) return local;
+    const raw = await this.redis?.client()?.get(`brown:sync-all:${id}`).catch(() => null);
+    return raw ? (JSON.parse(raw) as BrownSyncAllJob) : null;
+  }
+
+  /** The run going on now, on this copy or another one */
+  private async runningJob(): Promise<BrownSyncAllJob | null> {
+    const local = [...this.jobs.values()].find((j) => j.running);
+    if (local) return local;
+    const id = await this.redis?.client()?.get(SYNC_LOCK).catch(() => null);
+    const job = id ? await this.findJob(id) : null;
+    return job?.running ? job : null;
+  }
+
+  /** Starts syncing every active store that has a BROWN store id. Only one run at a time, across all API copies. */
+  async startSyncAll(input: BrownSyncAllInput, onDone?: (job: BrownSyncAllJob) => void): Promise<BrownSyncAllJob> {
+    const running = await this.runningJob();
+    if (running) return running;
+    const stores = await this.prisma.store.findMany({
+      where: { isActive: true, externalId: { not: null } }, select: { id: true, code: true, name: true }, orderBy: { code: 'asc' },
+    });
+    if (!stores.length) throw new BadRequestException('No active store has a BROWN store id yet');
+    const job: BrownSyncAllJob = { id: randomUUID(), startedAt: new Date().toISOString(), finishedAt: null, running: true, total: stores.length, done: 0, stopped: null, results: [] };
+    // Claim the run; if another copy claimed one a moment ago, follow that one instead
+    const redis = this.redis?.client();
+    if (redis) {
+      const claimed = await redis.set(SYNC_LOCK, job.id, 'EX', SYNC_LOCK_S, 'NX').catch(() => 'OK');
+      if (claimed !== 'OK') {
+        const other = await this.runningJob();
+        if (other) return other;
+      }
+    }
+    this.jobs.set(job.id, job);
+    for (const id of [...this.jobs.keys()].slice(0, -5)) this.jobs.delete(id);
+    this.saveJob(job);
+    // the same data_encryption works for every store (it depends on the token and the month)
+    const dataEncryption = input.dataEncryption || brownDataEnc(input.accessToken, input.devKid);
+    void (async () => {
+      let failedInARow = 0;
+      for (const s of stores) {
+        try {
+          const r = await this.sync(s.id, { devKid: input.devKid, accessToken: input.accessToken, dataEncryption, apiUrl: input.apiUrl, username: input.username, groupIds: input.groupIds });
+          job.results.push({ store: s.code, name: s.name, ok: true, items: r.items, productsCreated: r.productsCreated, productsUpdated: r.productsUpdated, optionsUpdated: r.optionsUpdated });
+          failedInARow = 0;
+        } catch (e) {
+          job.results.push({ store: s.code, name: s.name, ok: false, error: (e as Error).message });
+          failedInARow++;
+        }
+        job.done++;
+        this.saveJob(job);
+        redis?.expire(SYNC_LOCK, SYNC_LOCK_S).catch(() => undefined);
+        // the same error 3 times in a row (BROWN unreachable, token expired...): stop instead of failing every store
+        const last = job.results.slice(-3);
+        if (failedInARow >= 3 && last.every((r) => r.error === last[0].error)) {
+          job.stopped = `Stopped after 3 stores with the same error: ${last[0].error}`;
+          break;
+        }
+      }
+      job.running = false;
+      job.finishedAt = new Date().toISOString();
+      this.saveJob(job);
+      redis?.del(SYNC_LOCK).catch(() => undefined);
+      this.log.log(`BROWN sync all: ${job.results.filter((r) => r.ok).length} of ${job.total} stores synced${job.stopped ? ` (${job.stopped})` : ''}`);
+      onDone?.(job);
+    })();
+    return job;
+  }
+
+  /** Progress of a "sync all stores" run, started on this API copy or another one */
+  async syncAllStatus(id: string): Promise<BrownSyncAllJob> {
+    const job = await this.findJob(id);
     if (!job) throw new NotFoundException('This sync run is not known (the server may have restarted). Start it again.');
     return job;
   }
+
 }

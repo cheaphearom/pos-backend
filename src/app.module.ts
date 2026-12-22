@@ -36,6 +36,7 @@ import { ModifiersModule } from './modifiers/modifiers.module';
 import { KitchenModule } from './kitchen/kitchen.module';
 import { RecipesModule } from './recipes/recipes.module';
 import { ApiLogModule } from './api-log/api-log';
+import { RedisModule, RedisThrottlerStorage } from './common/redis';
 import { AuditModule } from './audit/audit.module';
 import { MemberModule } from './member/member.module';
 import { OnlineModule } from './online/online.module';
@@ -61,7 +62,12 @@ import { WebhooksModule } from './webhooks/webhooks.module';
     AuditModule,
     ApiLogModule,
     JwtModule.register({ global: true }),
-    ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: config.rateLimitPerMinute }]),
+    // Counts kept in Redis so every API copy shares one limit (see common/redis.ts)
+    ThrottlerModule.forRoot({
+      throttlers: [{ name: 'default', ttl: 60_000, limit: config.rateLimitPerMinute }],
+      storage: new RedisThrottlerStorage(config.redisUrl),
+    }),
+    RedisModule,
     BullModule.forRoot({ connection: { url: config.redisUrl } }),
     WebhooksModule,
     AuthModule,
