@@ -1,0 +1,83 @@
+# Builds LOK Print (the store print app for Windows) and publishes it as a GitHub release.
+#
+# Release a new version: push a tag named lok-print-v<version>, e.g.
+#   git tag lok-print-v0.1.1 && git push origin lok-print-v0.1.1
+# or run it by hand: Actions → "LOK Print release" → Run workflow, and type the version.
+#
+# The release gets LOK-Print-<version>-windows.zip (lokprint.exe, install.bat, uninstall.bat).
+# Download link: https://github.com/<owner>/<repo>/releases/download/lok-print-v<version>/LOK-Print-<version>-windows.zip
+name: LOK Print release
+
+on:
+  push:
+    tags: ['lok-print-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version, e.g. 0.1.1 (makes tag lok-print-v0.1.1)'
+        required: true
+
+permissions:
+  contents: write # create the release and its tag
+
+concurrency:
+  group: lok-print-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lok-print
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version from the tag or the input
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then V="${GITHUB_REF_NAME#lok-print-v}"; else V="${INPUT_VERSION#v}"; fi
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::Version must look like 0.1.1, got '$V'"; exit 1; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=lok-print-v$V" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: lok-print/go.mod
+          cache-dependency-path: lok-print/go.sum
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build lokprint.exe and the zip
+        run: ./build.sh "${{ steps.v.outputs.version }}"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          ZIP="dist/LOK-Print-${VERSION}-windows.zip"
+          cat > notes.md <<EOF
+          LOK Print ${VERSION} for Windows 10/11 (64-bit): prints POS receipts and kitchen tickets on the store's network printers by IP (port 9100).
+
+          **Install on a store PC**
+          1. Download \`LOK-Print-${VERSION}-windows.zip\` below and **Extract All**.
+          2. On the POS admin: **Printers → Connect print app** on the store's card, note the 6-digit code.
+          3. In the extracted folder, right-click **install.bat → Run as administrator** and type the code.
+          4. The Printers page shows **Print app: online**; press **Test print**.
+
+          Updating a PC that already has LOK Print: run the new install.bat as administrator and press Enter at the code to keep the current link.
+
+          Windows may show "Windows protected your PC" (the program is not code-signed): **More info → Run anyway**.
+          Full guide: \`lok-print/README.md\`.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" --clobber
+          else
+            gh release create "$TAG" "$ZIP" --title "LOK Print ${VERSION}" --notes-file notes.md --target "${GITHUB_SHA}"
+          fi
+          echo "Download: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/LOK-Print-${VERSION}-windows.zip" >> "$GITHUB_STEP_SUMMARY"
