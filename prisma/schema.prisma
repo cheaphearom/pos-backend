@@ -2044,3 +2044,29 @@ model BrownMemberLink {
   @@index([createdAt])
   @@map("brown_member_links")
 }
+
+/// Developer API log: BROWN's calls into the POS (IN) and the POS's calls to BROWN (OUT), with scrubbed bodies.
+/// Kept 30 days. Super admins read it on Integrations -> API log.
+model ApiLog {
+  id           BigInt   @id @default(autoincrement())
+  createdAt    DateTime @default(now()) @map("created_at")
+  /// IN or OUT
+  direction    String   @db.VarChar(3)
+  method       String   @db.VarChar(8)
+  path         String   @db.VarChar(300)
+  /// HTTP status; 0 = no answer
+  status       Int
+  durationMs   Int      @map("duration_ms")
+  /// API key name (IN) or the admin who started the sync (OUT)
+  caller       String?  @db.VarChar(100)
+  storeCode    String?  @map("store_code") @db.VarChar(20)
+  orderNo      String?  @map("order_no") @db.VarChar(40)
+  requestBody  Json?    @map("request_body")
+  responseBody Json?    @map("response_body")
+  error        String?  @db.VarChar(500)
+
+  @@index([createdAt])
+  @@index([path, createdAt])
+  @@index([orderNo])
+  @@map("api_logs")
+}

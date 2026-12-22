@@ -35,6 +35,7 @@ import { MonitoringModule } from './monitoring/monitoring.module';
 import { ModifiersModule } from './modifiers/modifiers.module';
 import { KitchenModule } from './kitchen/kitchen.module';
 import { RecipesModule } from './recipes/recipes.module';
+import { ApiLogModule } from './api-log/api-log';
 import { AuditModule } from './audit/audit.module';
 import { MemberModule } from './member/member.module';
 import { OnlineModule } from './online/online.module';
@@ -58,6 +59,7 @@ import { WebhooksModule } from './webhooks/webhooks.module';
   imports: [
     PrismaModule,
     AuditModule,
+    ApiLogModule,
     JwtModule.register({ global: true }),
     ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: config.rateLimitPerMinute }]),
     BullModule.forRoot({ connection: { url: config.redisUrl } }),

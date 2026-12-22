@@ -911,3 +911,10 @@ The POS has a development-only fault switch (`CHAOS_ENABLED=true`, refused in pr
 Copyright (c) 2026 Chea Phearom. All rights reserved.
 
 This is proprietary software: no use, copying, changes or distribution without written permission. See [LICENSE](LICENSE). Third-party packages installed by npm keep their own licenses.
+
+### API log (BROWN calls in and out)
+Table `api_logs`, kept 30 days. Super admins read it with `GET /api/v1/api-logs` (filters `direction=IN|OUT`, `result=ok|error`, `path`, `search` = order no., `from`, `to`, `page`, `limit`) and `GET /api/v1/api-logs/:id` (with `requestBody` and `responseBody`); in the admin: Administration → API log.
+- IN: every call made with an API key to `/brown/*` (quote, orders, order status, members, member QR claim).
+- OUT: the menu sync and store sync calls to BROWN's API; a call with no answer is saved with status 0 and the reason.
+- Before saving, BROWN sign-in fields, API keys, tokens, PINs and passwords become `***`, card numbers keep their last 4 digits, and bodies over 64 KB are cut.
+- Saving happens after the answer is sent and never fails the call.

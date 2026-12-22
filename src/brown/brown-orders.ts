@@ -14,7 +14,7 @@
  * items): no checkout 404, expired 410, anything different 409. Only promotions marked "Sold on: BROWN App" apply.
  * POST /brown/orders/:orderNo/status lets BROWN cancel an order the barista has not started, or mark it picked up.
  */
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, HttpCode, Injectable, Logger, NotFoundException, Param, Post, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, HttpCode, Injectable, Logger, NotFoundException, Param, Post, UnprocessableEntityException, UseInterceptors } from '@nestjs/common';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { KitchenStatus, OrderType, Prisma, Role, SaleStatus } from '@prisma/client';
@@ -27,6 +27,7 @@ import { CurrentPrincipal, Roles, Scopes } from '../common/decorators';
 import { assertStoreAccess, Principal } from '../common/principal';
 import { normalizePhone } from '../customers/phone';
 import { logEvent } from '../logging/logger';
+import { ApiLogInterceptor } from '../api-log/api-log';
 import { PrismaService } from '../prisma/prisma.service';
 import { SalesService } from '../sales/sales.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
@@ -716,6 +717,7 @@ export async function brownStatusEvent(prisma: PrismaService, saleId: string) {
 @ApiTags('BROWN App orders')
 @Throttle({ default: { ttl: 60_000, limit: config.brownRateLimitPerMinute } })
 @Controller('brown')
+@UseInterceptors(ApiLogInterceptor)
 export class BrownOrdersController {
   constructor(
     private readonly orders: BrownOrdersService,
