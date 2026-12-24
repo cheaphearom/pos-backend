@@ -93,12 +93,8 @@ if (chaosConfig.enabled && config.nodeEnv === 'production') {
   throw new Error('CHAOS_ENABLED=true is not allowed in production (NODE_ENV=production): fault injection is for testing only');
 }
 
-/**
- * BROWN menu sync (Stores page > Sync BROWN menu).
- * The POS server calls this address, so it must be reachable from the server.
- */
+/** BROWN integration settings. The POS server calls the store list address, so it must reach it. */
 export const brownConfig = {
-  menuUrl: process.env.BROWN_MENU_API_URL ?? 'https://dev.brown.com.kh/Client_API/V7/brown_pos_menu_listing/',
   timeoutMs: num(process.env.BROWN_TIMEOUT_MS, 30_000),
   /** How long the "Scan with BROWN App" QR on the customer display works (seconds) */
   memberLinkSec: num(process.env.BROWN_MEMBER_LINK_SEC, 120),

@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
-import { Body, Controller, Get, Module, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { Body, Controller, Get, Module, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { AuditService } from '../audit/audit.module';
 import { CurrentPrincipal, Permission, Roles } from '../common/decorators';
 import { Principal } from '../common/principal';
-import { BrownStoresDto, BrownStoresSyncDto, BrownSyncAllDto, BrownSyncDto } from './brown.dto';
+import { BrownMenuSyncDto, BrownStoresDto, BrownStoresSyncDto } from './brown.dto';
 import { BrownStoresService } from './brown-stores';
 import { StoresModule } from '../stores/stores.module';
 import { BrownService } from './brown.service';
@@ -47,50 +47,45 @@ export class BrownController {
     return r;
   }
 
-  /** The default BROWN API address (shown in the Sync dialog). */
+  /** The default BROWN store list API address (shown in the Sync stores dialog). */
   @Roles(Role.SUPER_ADMIN) @Permission('integrations')
   @Get('brown-sync/settings')
   settings() {
     return this.brown.settings();
   }
+}
 
-  /** Sync every active store that has a BROWN store id. Runs in the background; returns the run to follow with GET. */
+/** Products from a pasted BROWN menu response, with its prices saved in one price group */
+@ApiTags('Products')
+@ApiBearerAuth()
+@Controller('products')
+export class BrownMenuController {
+  constructor(
+    private readonly brown: BrownService,
+    private readonly audit: AuditService,
+  ) {}
+
+  /** What the sync would change: new and updated products, price changes in the price group, its stores. Saves nothing. */
   @Roles(Role.SUPER_ADMIN) @Permission('integrations')
-  @Post('brown-sync-all')
-  async syncAll(@CurrentPrincipal() p: Principal, @Body() dto: BrownSyncAllDto) {
-    return this.brown.startSyncAll(
-      { devKid: dto.devKid, accessToken: dto.accessToken, dataEncryption: dto.dataEncryption || undefined, apiUrl: dto.apiUrl?.trim() || undefined, username: dto.username?.trim() || undefined, groupIds: dto.groupIds?.trim() || undefined },
-      (job) => {
-        const ok = job.results.filter((r) => r.ok);
-        this.audit.add(p, {
-          action: 'BROWN_MENU_SYNCED_ALL', entityType: 'store', entityId: 'all',
-          summary: `BROWN menu synced for ${ok.length} of ${job.total} stores${job.stopped ? ' (stopped early)' : ''}`,
-          details: { total: job.total, synced: ok.map((r) => r.store), failed: job.results.filter((r) => !r.ok).map((r) => ({ store: r.store, error: r.error })), stopped: job.stopped },
-        });
-      },
-    );
+  @Post('brown-sync/preview')
+  preview(@Body() dto: BrownMenuSyncDto) {
+    return this.brown.preview(dto);
   }
 
-  /** Progress and results of a "sync all stores" run */
+  /** Creates / updates the products and saves their BROWN prices in the chosen price group. */
   @Roles(Role.SUPER_ADMIN) @Permission('integrations')
-  @Get('brown-sync-all/:jobId')
-  syncAllStatus(@Param('jobId', ParseUUIDPipe) jobId: string) {
-    return this.brown.syncAllStatus(jobId);
-  }
-
-  /** Sync this store's menu from the BROWN system: new items are created, existing ones (same SKU) updated. */
-  @Roles(Role.SUPER_ADMIN) @Permission('integrations')
-  @Post(':id/brown-sync')
-  async sync(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() dto: BrownSyncDto) {
-    const r = await this.brown.sync(id, dto);
+  @Post('brown-sync')
+  async sync(@CurrentPrincipal() p: Principal, @Body() dto: BrownMenuSyncDto) {
+    const r = await this.brown.sync(dto);
+    const { newProducts: _n, priceChanges: _c, ...summary } = r;
     this.audit.add(p, {
-      action: 'BROWN_MENU_SYNCED', storeId: id, entityType: 'store', entityId: r.store,
-      summary: `BROWN menu synced for ${r.store}: ${r.items} items (${r.productsCreated} new, ${r.productsUpdated} updated)`,
-      details: { ...r, source: dto.response ? 'pasted' : 'api', ...(!dto.response && { apiUrl: dto.apiUrl || 'default' }) },
+      action: 'BROWN_MENU_SYNCED', entityType: 'price_group', entityId: r.priceGroup.code,
+      summary: `BROWN menu synced into ${r.priceGroup.code}: ${r.items} items (${r.productsCreated} new, ${r.productsUpdated} updated, ${r.pricesChanged} prices changed)`,
+      details: { ...summary, stores: r.stores.map((s) => s.code) },
     });
     return r;
   }
 }
 
-@Module({ imports: [SalesModule, StoresModule], controllers: [BrownController, BrownCheckoutsController, BrownOrdersController, BrownMembersController, BrownMemberLinksController, MemberLinksController], providers: [BrownService, BrownCheckoutsService, BrownOrdersService, BrownStoresService, BrownMembersService, MemberLinksService] })
+@Module({ imports: [SalesModule, StoresModule], controllers: [BrownController, BrownMenuController, BrownCheckoutsController, BrownOrdersController, BrownMembersController, BrownMemberLinksController, MemberLinksController], providers: [BrownService, BrownCheckoutsService, BrownOrdersService, BrownStoresService, BrownMembersService, MemberLinksService] })
 export class BrownModule {}

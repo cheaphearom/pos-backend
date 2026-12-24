@@ -19,6 +19,14 @@ async function call(method, path, { token, key, body } = {}) {
 const admin = (await call('POST', '/auth/login', { body: { email: 'admin@pos.local', password: 'Password@123' } })).j.accessToken;
 const run = Date.now().toString(36).toUpperCase();
 const pp01 = (await call('GET', '/stores', { token: admin })).j.find((s) => s.code === 'PP01');
+// the price group PP01 sells at: its store group's, else ALL-P
+const pgOf = async (store) => {
+  const groups = (await call('GET', '/store-groups', { token: admin })).j;
+  const sg = groups.groups.find((g) => g.stores.some((s) => s.id === store.id));
+  const pgs = (await call('GET', '/price-groups', { token: admin })).j;
+  return sg?.priceGroup?.id ?? pgs.find((g) => g.kind === 'ALL').id;
+};
+const pgId = await pgOf(pp01);
 const oldOutlet = pp01.externalId ?? null;
 const outlet = `E2E-OC-${run}`;
 await call('PATCH', `/stores/${pp01.id}`, { token: admin, body: { externalId: outlet } });
@@ -46,7 +54,7 @@ const burger = {
 const menu = { code: '100', name: 'success', function_name: 'list_item_menu_full', result: { groups: [
   { group_id: '1', group_name: `E2E Food ${run}`, categories: [{ category_id: '1', category_name: `E2E Sandwiches ${run}`, items: [burger] }] },
 ] } };
-const sync = await call('POST', `/stores/${pp01.id}/brown-sync`, { token: admin, body: { response: menu } });
+const sync = await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: pgId, response: menu } });
 ok(sync.s === 201 && sync.j.items === 1, `menu synced: ${sync.j.items ?? sync.j.message} item`);
 
 const findProducts = async () => { const r = (await call('GET', `/products?search=${encodeURIComponent(ID)}`, { token: admin })).j; return (r.data ?? r).filter((p) => p.sku === ID); };
@@ -80,7 +88,7 @@ const mods = JSON.stringify(sale.items?.[0]?.modifiers ?? '');
 ok(mods.includes(`Extra French Fried ${tag}`) && mods.includes(`Extra Cheddar Cheese ${tag}`) && mods.includes(`No Vegetable ${tag}`), 'the sale line has the add-ons and the modifier');
 
 // 6. a second sync keeps the codes (and does not duplicate the options)
-await call('POST', `/stores/${pp01.id}/brown-sync`, { token: admin, body: { response: menu } });
+await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: pgId, response: menu } });
 const again = await quote([ADD1]);
 ok(again.s === 200 && near(again.j.lines[0].unitPrice, 5.95), 'after a second sync the codes still match');
 

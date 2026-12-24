@@ -1,15 +1,12 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
-import { UnprocessableEntityException, BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { UnprocessableEntityException, BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { OptionGroupType, Prisma } from '@prisma/client';
-import { createHmac, randomUUID } from 'node:crypto';
-import { ApiLogService } from '../api-log/api-log';
-import { RedisBus } from '../common/redis';
 import { brownConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { PriceHistoryService } from '../prices/price-history.module';
-import { GroupPricingService, allPriceGroupId, resolvePriceGroups } from '../store-groups/group-pricing.service';
-import { BrownSyncDto } from './brown.dto';
+import { GroupPricingService } from '../store-groups/group-pricing.service';
+import { BrownMenuSyncDto } from './brown.dto';
 
 /** One menu item, as the POS needs it */
 export interface BrownItem {
@@ -115,17 +112,6 @@ const PERSONAL = new Set(['my menu', 'recent', 'todays offer', "today's offer"])
 /** Groups whose items are also in a real category: an item found there only keeps it if it is nowhere else. */
 const LAST_RESORT = new Set(['personal menu', 'all menu update']);
 
-/**
- * data_encryption for the menu listing:
- *   Base64(YYYYMM) + Base64(HMAC-SHA512("BROWN_COFFEE" + access token + "CATEGORIZE_MENU_ITEM", dev_kid))
- * The month is the BROWN server's (Asia/Phnom_Penh).
- */
-export function brownDataEnc(accessToken: string, devKid: string, now = new Date()): string {
-  const ym = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Phnom_Penh', year: 'numeric', month: '2-digit' }).format(now).replace('-', '');
-  const hash = createHmac('sha512', devKid).update('BROWN_COFFEE' + accessToken + 'CATEGORIZE_MENU_ITEM').digest('base64');
-  return Buffer.from(ym).toString('base64') + hash;
-}
-
 /** Finds the `groups` list wherever the response puts it (result.groups, data.result.groups, ...). */
 function findGroups(v: unknown, depth = 0): any[] | null {
   if (!v || typeof v !== 'object' || depth > 4) return null;
@@ -143,7 +129,7 @@ export function describeMenu(response: unknown): string {
   const r = response as any;
   const head = [r?.code != null ? `code ${r.code}` : '', typeof r?.name === 'string' ? r.name : ''].filter(Boolean).join(', ');
   if (!groups) return `BROWN answered${head ? ` (${head})` : ''} without a menu.`;
-  if (!groups.length) return `BROWN answered${head ? ` (${head})` : ''} with an empty menu (0 groups). Try BROWN group ids in the Sync dialog.`;
+  if (!groups.length) return `BROWN answered${head ? ` (${head})` : ''} with an empty menu (0 groups). Copy the whole response again from Postman.`;
   const parts = groups.slice(0, 8).map((g: any) => {
     const cats = (Array.isArray(g?.categories) ? g.categories : []).map((c: any) => `${String(c?.category_name ?? '?').trim()}: ${Array.isArray(c?.items) ? c.items.length : 0}`);
     return `${String(g?.group_name ?? '?').trim()} (${cats.join(', ') || 'no categories'})`;
@@ -204,133 +190,52 @@ export function parseBrownMenu(response: unknown): BrownItem[] {
   return [...best.values()].map(({ rank: _, ...item }) => item);
 }
 
-export interface BrownSyncResult {
-  store: string;
-  brownStoreId: string | null;
+/** A price the sync sets or changes in the price group */
+export interface BrownPriceChange { sku: string; name: string; old: number | null; new: number }
+
+export interface BrownMenuSyncResult {
+  /** true: the preview (nothing was saved) */
+  preview: boolean;
+  priceGroup: { id: string; code: string; name: string; kind: string };
   items: number;
   categoriesCreated: number;
   productsCreated: number;
   productsUpdated: number;
-  addedToStore: number;
-  storePrices: number;
-  /** Items whose sizes, options or add-ons changed in this store */
+  /** Prices set or changed in the price group; the rest were already the same */
+  pricesChanged: number;
+  pricesSame: number;
+  /** Stores that use the price group (they sell every synced item), and how many items were newly listed in them */
+  stores: { code: string; name: string }[];
+  addedToStores: number;
+  /** Items whose sizes, options or add-ons changed in the price group */
   optionsUpdated: number;
   /** Items whose loyalty points changed */
   pointsUpdated: number;
+  /** New products and price changes, to check before syncing (the first 500 of each) */
+  newProducts: { sku: string; name: string; price: number }[];
+  priceChanges: BrownPriceChange[];
 }
 
-/** One store in a "sync all stores" run */
-export interface BrownSyncAllRow { store: string; name: string; ok: boolean; items?: number; productsCreated?: number; productsUpdated?: number; optionsUpdated?: number; error?: string }
-
-/** A "sync all stores" run. It runs in the background; the Stores page asks for its progress. */
-/** "Sync all stores" runs are kept in Redis this long, and one run holds the lock at most this long without progress */
-const SYNC_JOB_KEEP_S = 86_400;
-const SYNC_LOCK = 'brown:sync-all:running';
-const SYNC_LOCK_S = 1_800;
-
-export interface BrownSyncAllJob {
-  id: string;
-  startedAt: string;
-  finishedAt: string | null;
-  running: boolean;
-  total: number;
-  done: number;
-  stopped: string | null;
-  results: BrownSyncAllRow[];
+/** Thrown inside the preview's transaction so nothing it wrote is kept */
+class PreviewDone extends Error {
+  constructor(readonly result: BrownMenuSyncResult) {
+    super('preview');
+  }
 }
-
-/** What a "sync all stores" run needs (the same for every store) */
-export interface BrownSyncAllInput { devKid: string; accessToken: string; dataEncryption?: string; apiUrl?: string; username?: string; groupIds?: string }
-
-/** "420160070859702031, 620160270825902196" -> the BROWN group ids to ask for (empty = all, group_id "") */
-export function brownGroupIds(v?: string): string[] {
-  return [...new Set((v ?? '').split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean))];
-}
+const LIST_MAX = 500;
 
 @Injectable()
 export class BrownService {
   private readonly log = new Logger('BrownSync');
-  /** Recent "sync all stores" runs (in memory; the last 5) */
-  private readonly jobs = new Map<string, BrownSyncAllJob>();
   constructor(
     private readonly prisma: PrismaService,
     private readonly history: PriceHistoryService,
     private readonly pricing: GroupPricingService,
-    private readonly apiLog: ApiLogService,
-    @Optional() private readonly redis?: RedisBus,
   ) {}
 
-  /** The address used when the Sync dialog leaves API URL empty. */
+  /** The address used when the store sync dialog leaves API URL empty. */
   settings() {
-    return { menuUrl: brownConfig.menuUrl, storesUrl: brownConfig.storesUrl };
-  }
-
-  /**
-   * Calls a BROWN menu API for one BROWN store, once per BROWN group id (or once with group_id "" when none are given),
-   * and joins the groups of all answers into one menu.
-   */
-  async fetchMenu(brownStoreId: string, devKid: string, accessToken: string, dataEncryption?: string, apiUrl?: string, username?: string, groupIds: string[] = []): Promise<unknown> {
-    const ids = groupIds.length ? groupIds : [''];
-    if (ids.length === 1) return this.fetchMenuPart(brownStoreId, devKid, accessToken, dataEncryption, apiUrl, username, ids[0]);
-    const groups: unknown[] = [];
-    for (const gid of ids) {
-      const part = await this.fetchMenuPart(brownStoreId, devKid, accessToken, dataEncryption, apiUrl, username, gid);
-      const g = findGroups(part);
-      if (!g) {
-        parseBrownMenu(part); // throws the BROWN error message
-      }
-      groups.push(...(g ?? []));
-    }
-    return { code: 100, result: { groups } };
-  }
-
-  /**
-   * One BROWN menu request. Request bodies, by address:
-   *  - Client_API .../brown_pos_menu_listing/ (POS menu with sizes, options, add-ons; the default):
-   *      { dev_kid, function: list_item_menu_full, datas: { data_encryption, access_token, action, group_id, store_id, service_type: pickup } }
-   *  - API_V16 .../brown_pos_menu_listing/ or .../brown_app_menu_listing/ (flat fields with username)
-   *  - Client_API .../item_menu/ (older): { dev_kid, function: list_item_menu, datas: { store_id, menu_id, action, access_token, data_encryption } }
-   */
-  private async fetchMenuPart(brownStoreId: string, devKid: string, accessToken: string, dataEncryption: string | undefined, apiUrl: string | undefined, username: string | undefined, groupId: string): Promise<unknown> {
-    const url = this.checkUrl(apiUrl || brownConfig.menuUrl);
-    const dataEnc = dataEncryption || brownDataEnc(accessToken, devKid);
-    const posApi = /brown_pos_menu_listing/i.test(url.pathname);
-    const action = posApi ? 'list_item_menu_full' : 'list_item_menu';
-    const flat = /_menu_listing/i.test(url.pathname) && !/client_api/i.test(url.pathname);
-    const body = flat
-      ? {
-          dev_kid: devKid, username: username ?? '', data_enc: dataEnc, user_access_token: accessToken,
-          action, store_id: brownStoreId, service_type: posApi ? 'pickup' : '', ...(posApi && { group_id: groupId }),
-        }
-      : posApi
-        ? {
-            dev_kid: devKid,
-            function: action,
-            datas: { data_encryption: dataEnc, access_token: accessToken, action, group_id: groupId, store_id: brownStoreId, service_type: 'pickup' },
-          }
-        : {
-            dev_kid: devKid,
-            function: action,
-            datas: { store_id: brownStoreId, menu_id: '', action, access_token: accessToken, data_encryption: dataEnc },
-          };
-    let res: Response;
-    let text: string;
-    try {
-      ({ res, text } = await this.apiLog.fetchOut(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(brownConfig.timeoutMs),
-      }, 'Menu sync'));
-    } catch (e) {
-      const why = (e as Error).name === 'TimeoutError' ? 'no answer in time' : ((e as any).cause?.code ?? (e as Error).message);
-      throw new UnprocessableEntityException(`Cannot reach the BROWN API (${url.host}): ${why}`);
-    }
-    try {
-      return JSON.parse(text);
-    } catch {
-      throw new UnprocessableEntityException(`The BROWN API answered ${res.status} but not with JSON: ${text.slice(0, 160)}`);
-    }
+    return { storesUrl: brownConfig.storesUrl };
   }
 
   /**
@@ -419,118 +324,142 @@ export class BrownService {
     return { catId, created };
   }
 
-  /** Adds new items, updates existing ones (same SKU), and lists all of them in the store. */
-  /** Sync one store's menu, recording every price it changes. */
-  async sync(storeId: string, dto: BrownSyncDto): Promise<BrownSyncResult> {
-    const store = await this.prisma.store.findUnique({ where: { id: storeId }, select: { code: true } });
-    return this.history.track(null, { source: 'BROWN_SYNC', userName: 'BROWN sync', note: `menu of ${store?.code ?? 'store'}` }, () => this.syncMenu(storeId, dto));
-  }
-
-  private async syncMenu(storeId: string, dto: BrownSyncDto): Promise<BrownSyncResult> {
-    const store = await this.prisma.store.findUniqueOrThrow({ where: { id: storeId }, select: { id: true, code: true, externalId: true, groupId: true } });
-    // prices are set per price group: BROWN's prices for this outlet go to the price group its store group selects
-    // (no store group, or none selected: ALL-P, which every such store shares)
-    const storeGroupId = store.groupId;
-    const brownStoreId = dto.brownStoreId?.trim() || store.externalId;
-    if (brownStoreId && brownStoreId !== store.externalId) {
-      const other = await this.prisma.store.findFirst({ where: { externalId: brownStoreId, id: { not: storeId } }, select: { code: true } });
-      if (other) throw new ConflictException(`BROWN store id ${brownStoreId} already belongs to store ${other.code}`);
-    }
-
-    let response: unknown = dto.response;
-    let items: ReturnType<typeof parseBrownMenu>;
+  /** What the sync would do, without saving anything */
+  async preview(dto: BrownMenuSyncDto): Promise<BrownMenuSyncResult> {
+    const items = this.items(dto.response);
     try {
-      if (!response) {
-        if (!brownStoreId) throw new BadRequestException('Enter the BROWN store id');
-        response = await this.fetchMenu(brownStoreId, dto.devKid!, dto.accessToken!, dto.dataEncryption, dto.apiUrl?.trim(), dto.username?.trim(), brownGroupIds(dto.groupIds));
-      }
-      items = parseBrownMenu(response);
-      if (!items.length) throw new UnprocessableEntityException(`The BROWN menu has no items for this store. ${describeMenu(response)}`);
+      await this.prisma.$transaction(async (tx) => {
+        throw new PreviewDone(await this.apply(tx, dto.priceGroupId, items, true));
+      }, { timeout: 120_000, maxWait: 10_000 });
     } catch (e) {
-      // the reason, so `docker compose logs api` shows why a sync failed (messages never hold the token)
-      this.log.warn(`BROWN sync of store ${store.code} failed: ${(e as Error).message}`);
+      if (e instanceof PreviewDone) return e.result;
       throw e;
     }
+    throw new Error('preview did not run');
+  }
 
-    const result = await this.prisma.$transaction(
-      async (tx) => {
-        if (brownStoreId && brownStoreId !== store.externalId) await tx.store.update({ where: { id: storeId }, data: { externalId: brownStoreId } });
-
-        // the store group's price group, else ALL-P
-        const priceGroupId = storeGroupId ? (await resolvePriceGroups(tx, [storeGroupId])).get(storeGroupId)! : await allPriceGroupId(tx);
-        const { catId, created: categoriesCreated } = await this.syncCategories(tx, items);
-        const catOf = (i: BrownItem) => catId.get(catKey(i))!;
-
-        // Products: same SKU = update name, picture and category; new SKU = create (no stock tracking, no recipe yet)
-        const existing = await tx.product.findMany({
-          where: { sku: { in: items.map((i) => i.sku) } },
-          select: { id: true, sku: true, name: true, imageUrl: true, categoryId: true, sellPrice: true },
-        });
-        const bySku = new Map(existing.map((p) => [p.sku, p]));
-        let updated = 0;
-        for (const i of items) {
-          const p = bySku.get(i.sku);
-          if (!p) continue;
-          const data = {
-            ...(p.name !== i.name && { name: i.name }),
-            // a photo uploaded in the portal (kept on this server) is not replaced by BROWN's picture
-            ...(i.imageUrl && p.imageUrl !== i.imageUrl && !p.imageUrl?.startsWith('/api/v1/products/') && { imageUrl: i.imageUrl }),
-            ...(p.categoryId !== catOf(i) && { categoryId: catOf(i) }),
-          };
-          if (Object.keys(data).length) {
-            await tx.product.update({ where: { id: p.id }, data });
-            updated++;
-          }
-        }
-        const fresh = items.filter((i) => !bySku.has(i.sku));
-        if (fresh.length) {
-          await tx.product.createMany({
-            data: fresh.map((i) => ({ sku: i.sku, name: i.name, categoryId: catOf(i), sellPrice: i.price, imageUrl: i.imageUrl, trackStock: false, unit: 'pcs' })),
-            skipDuplicates: true,
-          });
-        }
-        const products = await tx.product.findMany({ where: { sku: { in: items.map((i) => i.sku) } }, select: { id: true, sku: true, sellPrice: true } });
-        const prod = new Map(products.map((p) => [p.sku, p]));
-
-        // The store sells every item; its price is saved as the store group's price when it differs from the base price
-        const inv = await tx.inventory.findMany({ where: { storeId, productId: { in: products.map((p) => p.id) } }, select: { productId: true, isListed: true } });
-        const invBy = new Map(inv.map((v) => [v.productId, v]));
-        const gp = await tx.groupPrice.findMany({ where: { priceGroupId, productId: { in: products.map((p) => p.id) } }, select: { productId: true, price: true } });
-        const gpBy = new Map(gp.map((g) => [g.productId, Number(g.price)]));
-        let added = 0;
-        let storePrices = 0;
-        const create: { storeId: string; productId: string; isListed: boolean }[] = [];
-        for (const i of items) {
-          const p = prod.get(i.sku)!;
-          const override = Math.abs(Number(p.sellPrice) - i.price) < 0.005 ? null : i.price;
-          if (override !== null) storePrices++;
-          const had = gpBy.get(p.id) ?? null;
-          if (override === null && had !== null) await tx.groupPrice.delete({ where: { priceGroupId_productId: { priceGroupId, productId: p.id } } });
-          else if (override !== null && (had === null || Math.abs(had - override) >= 0.005)) {
-            await tx.groupPrice.upsert({ where: { priceGroupId_productId: { priceGroupId, productId: p.id } }, create: { priceGroupId, productId: p.id, price: override }, update: { price: override } });
-          }
-          const v = invBy.get(p.id);
-          if (!v) {
-            create.push({ storeId, productId: p.id, isListed: true });
-            added++;
-          } else if (!v.isListed) {
-            added++;
-            await tx.inventory.update({ where: { storeId_productId: { storeId, productId: p.id } }, data: { isListed: true } });
-          }
-        }
-        if (create.length) await tx.inventory.createMany({ data: create, skipDuplicates: true });
-
-        const optionsUpdated = await this.syncOptions(tx, priceGroupId, items.filter((i) => i.hasDetail), prod);
-        const pointsUpdated = await this.syncPoints(tx, items, prod);
-        // every store using the price group gets the prices and options
-        await this.pricing.syncPriceGroups(tx, [priceGroupId], products.map((p) => p.id));
-
-        return { categoriesCreated, productsCreated: fresh.length, productsUpdated: updated, addedToStore: added, storePrices, optionsUpdated, pointsUpdated };
-      },
-      { timeout: 120_000, maxWait: 10_000 },
+  /** Saves the products, categories, sizes, options, points and the price group's prices, recording every price it changes. */
+  async sync(dto: BrownMenuSyncDto): Promise<BrownMenuSyncResult> {
+    const items = this.items(dto.response);
+    const pg = await this.prisma.priceGroup.findUnique({ where: { id: dto.priceGroupId }, select: { code: true } });
+    const r = await this.history.track(null, { source: 'BROWN_SYNC', userName: 'BROWN sync', note: `menu into ${pg?.code ?? 'price group'}` }, () =>
+      this.prisma.$transaction((tx) => this.apply(tx, dto.priceGroupId, items, false), { timeout: 120_000, maxWait: 10_000 }),
     );
-    this.log.log(`BROWN menu synced for ${store.code}: ${items.length} items, ${result.productsCreated} new, ${result.productsUpdated} updated, ${result.optionsUpdated} with new options`);
-    return { store: store.code, brownStoreId: brownStoreId ?? null, items: items.length, ...result };
+    this.log.log(`BROWN menu synced into ${r.priceGroup.code}: ${r.items} items, ${r.productsCreated} new, ${r.productsUpdated} updated, ${r.pricesChanged} prices changed`);
+    return r;
+  }
+
+  /** The menu items of a pasted response, or why there are none */
+  private items(response: unknown): BrownItem[] {
+    const items = parseBrownMenu(response);
+    if (!items.length) throw new UnprocessableEntityException(`The BROWN menu has no items. ${describeMenu(response)}`);
+    return items;
+  }
+
+  /**
+   * Stores that sell at this price group: a walk-in price group, the stores whose store group selects it; ALL-P, the
+   * stores with no store group or whose group selects none. DP-P and BROWN APP are not a store's own prices: none.
+   */
+  private async storesOf(tx: Prisma.TransactionClient, pg: { id: string; kind: string }) {
+    const select = { id: true, code: true, name: true } as const;
+    if (pg.kind === 'STORE') return tx.store.findMany({ where: { group: { priceGroupId: pg.id } }, select, orderBy: { code: 'asc' } });
+    if (pg.kind === 'ALL') return tx.store.findMany({ where: { OR: [{ groupId: null }, { group: { priceGroupId: null } }] }, select, orderBy: { code: 'asc' } });
+    return [];
+  }
+
+  private async apply(tx: Prisma.TransactionClient, priceGroupId: string, items: BrownItem[], preview: boolean): Promise<BrownMenuSyncResult> {
+    const pg = await tx.priceGroup.findUnique({ where: { id: priceGroupId }, select: { id: true, code: true, name: true, kind: true } });
+    if (!pg) throw new NotFoundException('Price group not found');
+    const { catId, created: categoriesCreated } = await this.syncCategories(tx, items);
+    const catOf = (i: BrownItem) => catId.get(catKey(i))!;
+
+    // Products: same SKU = update name, picture and category; new SKU = create (no stock tracking, no recipe yet)
+    const existing = await tx.product.findMany({
+      where: { sku: { in: items.map((i) => i.sku) } },
+      select: { id: true, sku: true, name: true, imageUrl: true, categoryId: true },
+    });
+    const bySku = new Map(existing.map((p) => [p.sku, p]));
+    let updated = 0;
+    for (const i of items) {
+      const p = bySku.get(i.sku);
+      if (!p) continue;
+      const data = {
+        ...(p.name !== i.name && { name: i.name }),
+        // a photo uploaded in the portal (kept on this server) is not replaced by BROWN's picture
+        ...(i.imageUrl && p.imageUrl !== i.imageUrl && !p.imageUrl?.startsWith('/api/v1/products/') && { imageUrl: i.imageUrl }),
+        ...(p.categoryId !== catOf(i) && { categoryId: catOf(i) }),
+      };
+      if (Object.keys(data).length) {
+        await tx.product.update({ where: { id: p.id }, data });
+        updated++;
+      }
+    }
+    const fresh = items.filter((i) => !bySku.has(i.sku));
+    if (fresh.length) {
+      // a new product's normal price is the BROWN price it first comes with
+      await tx.product.createMany({
+        data: fresh.map((i) => ({ sku: i.sku, name: i.name, categoryId: catOf(i), sellPrice: i.price, imageUrl: i.imageUrl, trackStock: false, unit: 'pcs' })),
+        skipDuplicates: true,
+      });
+    }
+    const products = await tx.product.findMany({ where: { sku: { in: items.map((i) => i.sku) } }, select: { id: true, sku: true } });
+    const prod = new Map(products.map((p) => [p.sku, p]));
+    const productIds = products.map((p) => p.id);
+
+    // Prices: every item gets the BROWN price in the chosen price group
+    const gp = await tx.groupPrice.findMany({ where: { priceGroupId, productId: { in: productIds } }, select: { productId: true, price: true } });
+    const gpBy = new Map(gp.map((g) => [g.productId, Number(g.price)]));
+    const priceChanges: BrownPriceChange[] = [];
+    let pricesSame = 0;
+    for (const i of items) {
+      const pid = prod.get(i.sku)!.id;
+      const had = gpBy.get(pid) ?? null;
+      if (had !== null && Math.abs(had - i.price) < 0.005) {
+        pricesSame++;
+        continue;
+      }
+      priceChanges.push({ sku: i.sku, name: i.name, old: had, new: i.price });
+      await tx.groupPrice.upsert({
+        where: { priceGroupId_productId: { priceGroupId, productId: pid } },
+        create: { priceGroupId, productId: pid, price: i.price },
+        update: { price: i.price },
+      });
+    }
+
+    // The stores of the price group sell every item
+    const stores = await this.storesOf(tx, pg);
+    let addedToStores = 0;
+    if (stores.length) {
+      const storeIds = stores.map((s) => s.id);
+      const relisted = await tx.inventory.updateMany({ where: { storeId: { in: storeIds }, productId: { in: productIds }, isListed: false }, data: { isListed: true } });
+      const created = await tx.inventory.createMany({
+        data: storeIds.flatMap((storeId) => productIds.map((productId) => ({ storeId, productId, isListed: true }))),
+        skipDuplicates: true,
+      });
+      addedToStores = relisted.count + created.count;
+    }
+
+    const optionsUpdated = await this.syncOptions(tx, priceGroupId, items.filter((i) => i.hasDetail), prod);
+    const pointsUpdated = await this.syncPoints(tx, items, prod);
+    // every store using the price group gets the prices and options (a preview is rolled back: no need)
+    if (!preview) await this.pricing.syncPriceGroups(tx, [priceGroupId], productIds);
+
+    return {
+      preview,
+      priceGroup: { id: pg.id, code: pg.code, name: pg.name, kind: pg.kind },
+      items: items.length,
+      categoriesCreated,
+      productsCreated: fresh.length,
+      productsUpdated: updated,
+      pricesChanged: priceChanges.length,
+      pricesSame,
+      stores: stores.map((s) => ({ code: s.code, name: s.name })),
+      addedToStores,
+      optionsUpdated,
+      pointsUpdated,
+      newProducts: fresh.slice(0, LIST_MAX).map((i) => ({ sku: i.sku, name: i.name, price: i.price })),
+      priceChanges: priceChanges.slice(0, LIST_MAX),
+    };
   }
 
   /**
@@ -676,87 +605,4 @@ export class BrownService {
     // (the caller copies the group's options to its stores, so their cashier screens download them again)
     return changed.length;
   }
-
-  /** Saves a run's progress in Redis, so any API copy can answer "how far is it?" */
-  private saveJob(job: BrownSyncAllJob) {
-    this.redis?.client()?.set(`brown:sync-all:${job.id}`, JSON.stringify(job), 'EX', SYNC_JOB_KEEP_S).catch(() => undefined);
-  }
-
-  private async findJob(id: string): Promise<BrownSyncAllJob | null> {
-    const local = this.jobs.get(id);
-    if (local) return local;
-    const raw = await this.redis?.client()?.get(`brown:sync-all:${id}`).catch(() => null);
-    return raw ? (JSON.parse(raw) as BrownSyncAllJob) : null;
-  }
-
-  /** The run going on now, on this copy or another one */
-  private async runningJob(): Promise<BrownSyncAllJob | null> {
-    const local = [...this.jobs.values()].find((j) => j.running);
-    if (local) return local;
-    const id = await this.redis?.client()?.get(SYNC_LOCK).catch(() => null);
-    const job = id ? await this.findJob(id) : null;
-    return job?.running ? job : null;
-  }
-
-  /** Starts syncing every active store that has a BROWN store id. Only one run at a time, across all API copies. */
-  async startSyncAll(input: BrownSyncAllInput, onDone?: (job: BrownSyncAllJob) => void): Promise<BrownSyncAllJob> {
-    const running = await this.runningJob();
-    if (running) return running;
-    const stores = await this.prisma.store.findMany({
-      where: { isActive: true, externalId: { not: null } }, select: { id: true, code: true, name: true }, orderBy: { code: 'asc' },
-    });
-    if (!stores.length) throw new BadRequestException('No active store has a BROWN store id yet');
-    const job: BrownSyncAllJob = { id: randomUUID(), startedAt: new Date().toISOString(), finishedAt: null, running: true, total: stores.length, done: 0, stopped: null, results: [] };
-    // Claim the run; if another copy claimed one a moment ago, follow that one instead
-    const redis = this.redis?.client();
-    if (redis) {
-      const claimed = await redis.set(SYNC_LOCK, job.id, 'EX', SYNC_LOCK_S, 'NX').catch(() => 'OK');
-      if (claimed !== 'OK') {
-        const other = await this.runningJob();
-        if (other) return other;
-      }
-    }
-    this.jobs.set(job.id, job);
-    for (const id of [...this.jobs.keys()].slice(0, -5)) this.jobs.delete(id);
-    this.saveJob(job);
-    // the same data_encryption works for every store (it depends on the token and the month)
-    const dataEncryption = input.dataEncryption || brownDataEnc(input.accessToken, input.devKid);
-    void (async () => {
-      let failedInARow = 0;
-      for (const s of stores) {
-        try {
-          const r = await this.sync(s.id, { devKid: input.devKid, accessToken: input.accessToken, dataEncryption, apiUrl: input.apiUrl, username: input.username, groupIds: input.groupIds });
-          job.results.push({ store: s.code, name: s.name, ok: true, items: r.items, productsCreated: r.productsCreated, productsUpdated: r.productsUpdated, optionsUpdated: r.optionsUpdated });
-          failedInARow = 0;
-        } catch (e) {
-          job.results.push({ store: s.code, name: s.name, ok: false, error: (e as Error).message });
-          failedInARow++;
-        }
-        job.done++;
-        this.saveJob(job);
-        redis?.expire(SYNC_LOCK, SYNC_LOCK_S).catch(() => undefined);
-        // the same error 3 times in a row (BROWN unreachable, token expired...): stop instead of failing every store
-        const last = job.results.slice(-3);
-        if (failedInARow >= 3 && last.every((r) => r.error === last[0].error)) {
-          job.stopped = `Stopped after 3 stores with the same error: ${last[0].error}`;
-          break;
-        }
-      }
-      job.running = false;
-      job.finishedAt = new Date().toISOString();
-      this.saveJob(job);
-      redis?.del(SYNC_LOCK).catch(() => undefined);
-      this.log.log(`BROWN sync all: ${job.results.filter((r) => r.ok).length} of ${job.total} stores synced${job.stopped ? ` (${job.stopped})` : ''}`);
-      onDone?.(job);
-    })();
-    return job;
-  }
-
-  /** Progress of a "sync all stores" run, started on this API copy or another one */
-  async syncAllStatus(id: string): Promise<BrownSyncAllJob> {
-    const job = await this.findJob(id);
-    if (!job) throw new NotFoundException('This sync run is not known (the server may have restarted). Start it again.');
-    return job;
-  }
-
 }

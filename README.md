@@ -212,8 +212,33 @@ ALL-P's, else the option's own price.
   `sale_type_options`) and the per-store-group partner prices (`partner_prices`, `partner_options`). Set DP-P prices
   after the update: until then partner orders sell at the walk-in price. Stores without a group sell at ALL-P (empty
   at first: the normal price).
-- The BROWN menu sync writes BROWN's prices into the price group the store's group selects (no group, or none
-  selected: ALL-P, shared by every such store), not into BROWN APP.
+- The BROWN product sync writes BROWN's prices into the price group the admin picks (see below).
+
+## BROWN product sync (Products > Sync from BROWN)
+
+The POS does not call BROWN's menu API. A super admin (with **integrations**) copies BROWN's `list_item_menu_full`
+response from Postman, picks the **price group** the prices in it are for (e.g. ALL-P, AIRPORT-P, BROWN APP), and
+pastes it:
+
+- `POST /products/brown-sync/preview` `{ priceGroupId, response }`: what would change, saved nowhere: items, new and
+  updated products, new categories, prices set or changed in the price group (`priceChanges`: old -> new, old `null`
+  = not set yet), the stores that will sell the items, and changed options and points.
+- `POST /products/brown-sync` `{ priceGroupId, response }`: saves it, with the same answer. In the audit log
+  (`BROWN_MENU_SYNCED`) and price history (`BROWN_SYNC`).
+
+What a sync does:
+
+- Products are matched by SKU (BROWN `item_id`): name, picture (unless one was uploaded in the portal) and category
+  are updated; new items are created, with the BROWN price as their normal price.
+- Each item's price (its cheapest size) is saved in the chosen price group only; other price groups keep theirs. Sizes
+  (S / M / L, price difference to the cheapest), options and add-ons are saved for that price group too.
+- The price group's stores sell every synced item: a walk-in price group, the stores whose store group selects it;
+  ALL-P, the stores with no store group or whose group selects none. DP-P and BROWN APP are not a store's own prices,
+  so no store list changes.
+- Categories (group > category with icons) and item points are the same for every price group.
+
+The old Stores > Sync menu (per store, through BROWN's API) and Sync all menus are removed, with the
+`BROWN_MENU_API_URL` setting. Test: `npm run test:brown-menu-sync`.
 
 ## BROWN store sync (Stores > Sync stores)
 
@@ -245,7 +270,7 @@ each time (it is not saved). Test: `npm run test:brown-stores`.
 
 ## Category icons and item points (BROWN menu)
 
-The BROWN menu sync (Stores > Sync menu, `list_item_menu_full`) also saves:
+The BROWN product sync (Products > Sync from BROWN, `list_item_menu_full`) also saves:
 
 - **Category icons:** the group's `group_image` goes on the group (top-level category). A category's `category_icon`
   and `category_active_icon` go on the category. The POS tab shows the icon, and the selected icon while the tab is
@@ -903,6 +928,6 @@ This is proprietary software: no use, copying, changes or distribution without w
 ### API log (BROWN calls in and out)
 Table `api_logs`, kept 30 days. Super admins read it with `GET /api/v1/api-logs` (filters `direction=IN|OUT`, `result=ok|error`, `path`, `search` = order no., `from`, `to`, `page`, `limit`) and `GET /api/v1/api-logs/:id` (with `requestBody` and `responseBody`); in the admin: Administration → API log.
 - IN: every call made with an API key to `/brown/*` (quote, orders, order status, members, member QR claim).
-- OUT: the menu sync and store sync calls to BROWN's API; a call with no answer is saved with status 0 and the reason.
+- OUT: the store sync calls to BROWN's API; a call with no answer is saved with status 0 and the reason.
 - Before saving, BROWN sign-in fields, API keys, tokens, PINs and passwords become `***`, card numbers keep their last 4 digits, and bodies over 64 KB are cut.
 - Saving happens after the answer is sent and never fails the call.

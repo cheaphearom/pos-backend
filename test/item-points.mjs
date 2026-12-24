@@ -24,6 +24,14 @@ const admin = await login('admin@pos.local');
 const cashier = await login('cashier1@pos.local');
 const run = Date.now().toString(36).toUpperCase();
 const pp01 = (await call('GET', '/stores', { token: admin })).j.find((s) => s.code === 'PP01');
+// the price group PP01 sells at: its store group's, else ALL-P
+const pgOf = async (store) => {
+  const groups = (await call('GET', '/store-groups', { token: admin })).j;
+  const sg = groups.groups.find((g) => g.stores.some((s) => s.id === store.id));
+  const pgs = (await call('GET', '/price-groups', { token: admin })).j;
+  return sg?.priceGroup?.id ?? pgs.find((g) => g.kind === 'ALL').id;
+};
+const pgId = await pgOf(pp01);
 const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
 
 // 1. a BROWN menu with images and points
@@ -42,10 +50,10 @@ const menu = { code: '100', name: 'success', function_name: 'list_item_menu_full
       item(C, 'No Points Water', 2.5, [{ ...price(1, 'S', 2.5, 0), get_point: '0', spend_point: '0' }]),
     ] }] },
 ] } };
-const sync = await call('POST', `/stores/${pp01.id}/brown-sync`, { token: admin, body: { response: menu } });
+const sync = await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: pgId, response: menu } });
 ok(sync.s === 201 && sync.j.items === 3, `menu synced: ${sync.j.items ?? sync.j.message} items`);
 ok(sync.j.pointsUpdated === 2, `points saved for the 2 items that have them (${sync.j.pointsUpdated})`);
-ok((await call('POST', `/stores/${pp01.id}/brown-sync`, { token: admin, body: { response: menu } })).j.pointsUpdated === 0, 'a second sync changes no points');
+ok((await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: pgId, response: menu } })).j.pointsUpdated === 0, 'a second sync changes no points');
 
 const cats = (await call('GET', '/categories', { token: admin })).j;
 const g = cats.find((c) => c.name === group && !c.parentId);
