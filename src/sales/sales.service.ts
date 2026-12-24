@@ -36,6 +36,9 @@ export const PAYMENT_ERROR = /KHQR|wallet|voucher|card|wrong PIN|payment|riel|ex
 const D = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);
 const ZERO = D(0);
 
+/** Most sales in one Excel export */
+export const SALES_EXPORT_MAX = 10_000;
+
 const receiptInclude = {
   store: { select: { id: true, code: true, name: true, address: true, phone: true, currency: true, khrRate: true } },
   cashier: { select: { id: true, fullName: true } },
@@ -528,8 +531,9 @@ export class SalesService {
     };
   }
 
-  async list(p: Principal, q: SaleQueryDto) {
-    const where: Prisma.SaleWhereInput = {
+  /** The Sales page filters as a query (list and Excel export use the same). */
+  private async listWhere(p: Principal, q: SaleQueryDto): Promise<Prisma.SaleWhereInput> {
+    return {
       ...storeScope(p, q.storeId),
       status: q.status,
       customerId: q.customerId,
@@ -540,6 +544,10 @@ export class SalesService {
       ...(q.offline && { tillId: { not: null }, offlineSeq: { not: null } }),
       ...(q.search && (await this.searchWhere(q.search.trim()))),
     };
+  }
+
+  async list(p: Principal, q: SaleQueryDto) {
+    const where = await this.listWhere(p, q);
     const [rows, total] = await Promise.all([
       this.prisma.sale.findMany({
         where,
@@ -560,6 +568,72 @@ export class SalesService {
       : [];
     const items = new Map(counts.map((c) => [c.saleId, c._count._all]));
     return toPage(rows.map((r) => withOfflineNo({ ...r, _count: { items: items.get(r.id) ?? 0 } })), total, q);
+  }
+
+  /**
+   * Every sale matching the Sales page filters (no paging), with its lines and payments, for the Excel export.
+   * At most SALES_EXPORT_MAX sales: more is refused, so the admin narrows the dates. Dates are in the business timezone.
+   */
+  async exportRows(p: Principal, q: SaleQueryDto) {
+    const where = await this.listWhere(p, q);
+    const count = await this.prisma.sale.count({ where });
+    if (count > SALES_EXPORT_MAX) {
+      throw new BadRequestException(`${count.toLocaleString('en-US')} sales match: export at most ${SALES_EXPORT_MAX.toLocaleString('en-US')} at a time. Choose fewer days or one store.`);
+    }
+    const rows = await this.prisma.sale.findMany({
+      where,
+      orderBy: { createdAt: 'asc' },
+      select: {
+        id: true, receiptNo: true, createdAt: true, channel: true, orderType: true, tableNo: true, queueNo: true, status: true,
+        subtotal: true, discountTotal: true, couponDiscount: true, couponName: true, pointsDiscount: true, taxTotal: true, total: true,
+        amountDue: true, changeDue: true, refundedTotal: true, partnerOrderNo: true, tillId: true, offlineSeq: true,
+        store: { select: { code: true, name: true } },
+        cashier: { select: { fullName: true } },
+        customer: { select: { name: true, code: true, phone: true } },
+        partner: { select: { code: true } },
+        payments: { select: { method: true, amount: true } },
+        items: {
+          orderBy: { lineNo: 'asc' },
+          select: {
+            sku: true, name: true, quantity: true, unitPrice: true, discount: true, promoDiscount: true, taxAmount: true, lineTotal: true,
+            refundedQty: true, modifiers: true, pointsRedeemed: true, promotion: { select: { name: true } },
+          },
+        },
+      },
+    });
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: REPORT_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
+    const time = new Intl.DateTimeFormat('en-GB', { timeZone: REPORT_TIMEZONE, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+    const n = (v: Prisma.Decimal | number | null | undefined) => Number(v ?? 0);
+    const opts = (m: unknown) => (Array.isArray(m) ? m.map((o: any) => o?.option ?? o?.name).filter(Boolean).join(', ') : '');
+    const sales = rows.map((r) => {
+      const paid = new Map<string, number>();
+      for (const x of r.payments) paid.set(x.method, (paid.get(x.method) ?? 0) + n(x.amount));
+      // the money kept: change goes back in cash (else out of the biggest payment)
+      if (n(r.changeDue)) {
+        const m = paid.has('CASH') ? 'CASH' : [...paid.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+        if (m) paid.set(m, Math.round((paid.get(m)! - n(r.changeDue)) * 100) / 100);
+      }
+      return {
+        receiptNo: r.receiptNo, offlineNo: offlineNo(r) ?? null,
+        date: day.format(r.createdAt), time: time.format(r.createdAt),
+        storeCode: r.store.code, storeName: r.store.name, cashier: r.cashier?.fullName ?? null,
+        channel: r.partner ? r.partner.code : r.channel, partnerOrderNo: r.partnerOrderNo, orderType: r.orderType,
+        table: r.tableNo, queueNo: r.queueNo,
+        member: r.customer?.name ?? null, memberCode: r.customer?.code ?? null, memberPhone: r.customer?.phone ?? null,
+        items: r.items.reduce((t, i) => t + n(i.quantity), 0),
+        subtotal: n(r.subtotal), discount: n(r.discountTotal), coupon: r.couponName, couponDiscount: n(r.couponDiscount),
+        pointsDiscount: n(r.pointsDiscount), tax: n(r.taxTotal), total: n(r.total), amountDue: n(r.amountDue),
+        refunded: n(r.refundedTotal), net: n(r.amountDue) - n(r.refundedTotal),
+        payments: Object.fromEntries(paid), status: r.status,
+      };
+    });
+    const items = rows.flatMap((r) => r.items.map((i) => ({
+      receiptNo: r.receiptNo, date: day.format(r.createdAt), storeCode: r.store.code, status: r.status,
+      sku: i.sku, name: i.name, options: opts(i.modifiers), quantity: n(i.quantity), unitPrice: n(i.unitPrice),
+      discount: n(i.discount), promotion: i.promotion?.name ?? (n(i.promoDiscount) ? 'Promotion' : null), promoDiscount: n(i.promoDiscount),
+      tax: n(i.taxAmount), lineTotal: n(i.lineTotal), refundedQty: n(i.refundedQty), paidWithPoints: i.pointsRedeemed || 0,
+    })));
+    return { timezone: REPORT_TIMEZONE, count, sales, items };
   }
 
   /**

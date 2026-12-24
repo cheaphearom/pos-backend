@@ -27,6 +27,13 @@ export class SalesController {
     return this.sales.list(p, q);
   }
 
+  /** Every sale matching the Sales page filters, with lines and payments, for the Excel export (at most 10,000). */
+  @Scopes('sales:read')
+  @Get('export')
+  export(@CurrentPrincipal() p: Principal, @Query() q: SaleQueryDto) {
+    return this.sales.exportRows(p, q);
+  }
+
   /** Receipt by sale id or receipt number (e.g. PP01-00000042). */
   @Scopes('sales:read')
   @Get(':idOrReceipt')

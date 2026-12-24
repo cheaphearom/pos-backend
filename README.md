@@ -214,6 +214,19 @@ ALL-P's, else the option's own price.
   at first: the normal price).
 - The BROWN product sync writes BROWN's prices into the price group the admin picks (see below).
 
+## Sales Excel export (Sales > Export Excel)
+
+`GET /sales/export` takes the Sales page filters (`storeId`, `from`, `to`, `status`, `search`, `partnerId`, `cashierId`,
+`offline`) and returns every matching sale, not a page: `{ timezone, count, sales, items }`. Dates and times are in the
+business timezone. Each sale has its totals, member, channel and `payments` per method; cash is net of the change given,
+so the payments add up to the amount due. `items` has one row per line (SKU, options, quantity, price, discount,
+promotion, tax, line total, refunded quantity). More than 10,000 sales is refused (400): choose fewer days or one store.
+Same access as the Sales list (`sales:read`, the stores the user can see).
+
+The web app turns it into an .xlsx with three sheets: **Summary** (per day and store: sales, voided, gross, discount,
+tax, total, paid with points, refunded, net, and each payment method; voided sales are counted but not in the money),
+**Sales** and **Items**.
+
 ## BROWN product sync (Products > Sync from BROWN)
 
 The POS does not call BROWN's menu API. A super admin (with **integrations**) copies BROWN's `list_item_menu_full`
@@ -557,7 +570,7 @@ Useful endpoints for integrations:
 | Read stock levels | `GET /inventory?storeId=` |
 | Receive goods from an ERP | `POST /inventory/adjustments` (type `PURCHASE`) |
 | Push online orders | `POST /sales` with `channel: "ONLINE"` and a `clientRef` |
-| Export sales to accounting | `GET /sales?from=&to=&storeId=` and `GET /reports/sales-summary` |
+| Export sales to accounting | `GET /sales/export?from=&to=&storeId=` (every matching sale with lines and payments, at most 10,000), `GET /sales?from=&to=&storeId=` and `GET /reports/sales-summary` |
 
 ### BROWN App orders
 
