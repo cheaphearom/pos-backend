@@ -35,6 +35,7 @@
     "test:item-points": "node test/item-points.mjs",
     "test:brown-members": "node test/brown-members.mjs",
     "test:brown-body": "node test/brown-body.mjs",
+    "test:brown-menu-sync": "node test/brown-menu-sync.mjs",
     "test:api-copies": "node test/api-copies.mjs"
   },
   "prisma": {
