@@ -429,8 +429,8 @@ model Product {
   imageUrl        String?         @map("image_url")
   /// Ingredient / supply (beans, milk, cups): kept in stock, used by recipes, not sold at the POS
   isIngredient    Boolean         @default(false) @map("is_ingredient")
-  /// Shown on the online ordering menu
-  onlineAvailable Boolean         @default(false) @map("online_available")
+  /// Sold online: on the online ordering menu and orderable from the BROWN App. On by default; staff can turn it off
+  onlineAvailable Boolean         @default(true) @map("online_available")
   /// Bakery / kitchen item made here in batches. Its recipe is for ONE batch and is used when the batch is made,
   /// not when it is sold (sales take finished pieces from stock).
   madeInHouse     Boolean         @default(false) @map("made_in_house")

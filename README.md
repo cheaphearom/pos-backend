@@ -166,6 +166,12 @@ as another store, joins the same store group and sells on the same delivery part
 lists what a store sells or does not sell. Receiving or transferring stock of a product into a store that has never
 had it also lists it there.
 
+**Sold online.** `onlineAvailable` (the product form's *Sell online*) puts a product on the online ordering menu
+and lets the BROWN App order it; a product with it off is refused there ("cannot be ordered online"). It is **on by
+default** for every new product (portal, import, BROWN sync), and migration `products_online_by_default` turned it on
+for existing products that are not ingredients. Staff can turn it off per product; the BROWN sync sets it only when it
+creates a product, so later syncs keep staff's choice.
+
 ## Price groups and store groups
 
 Prices are set **only on price groups**: never on a store group, a store or a delivery partner. A **price group** is a

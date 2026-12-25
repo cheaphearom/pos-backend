@@ -80,7 +80,12 @@ ok((cA?.optionPrices ?? []).some((o) => near(o.price, 1)), 'Extra French Fried c
 const other = cats.find((c) => c.id !== food.id && !c.parentId);
 await call('PATCH', `/products/${pA.id}`, { token: admin, body: { categoryId: other.id } });
 await call('PUT', `/products/${pA.id}/points`, { token: admin, body: { points: [{ size: '', earn: 40, redeem: 83 }] } });
+ok(pA.onlineAvailable === true, `a product the sync creates is sold online by default (${pA.onlineAvailable})`);
+// staff turn Sell online off: later syncs keep it off
+await call('PATCH', `/products/${pA.id}`, { token: admin, body: { onlineAvailable: false } });
 const s2 = await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: all.id, response: items({ price: 5.4, redeem: 90 }) } });
+ok((await findP(A)).onlineAvailable === false, 'the next sync keeps Sell online off when staff turned it off');
+await call('PATCH', `/products/${pA.id}`, { token: admin, body: { onlineAvailable: true } });
 ok(s2.s === 201 && s2.j.pricesChanged === 1 && s2.j.priceChanges[0]?.sku === A && near(s2.j.priceChanges[0].old, 5.3), `second sync: 1 price change 5.30 -> 5.40 (${s2.j.pricesChanged})`);
 ok(s2.j.pointsUpdated === 1, `redeem points updated (${s2.j.pointsUpdated})`);
 const pA2 = await findP(A);
