@@ -55,7 +55,6 @@ async function main() {
   const cityPg = await prisma.priceGroup.upsert({ where: { code: 'CITY' }, update: {}, create: { code: 'CITY', name: 'City stores' } });
   await prisma.storeGroup.update({ where: { id: tourist.id }, data: { priceGroupId: touristPg.id } });
   await prisma.storeGroup.update({ where: { id: city.id }, data: { priceGroupId: cityPg.id } });
-  if (!(await prisma.priceGroup.count({ where: { kind: 'APP' } }))) await prisma.priceGroup.create({ data: { code: 'APP', name: 'BROWN APP', kind: 'APP', note: 'Every BROWN App order, in every store' } });
   // ALL-P and DP-P are made by the migrations
   const dpp = await prisma.priceGroup.findFirstOrThrow({ where: { kind: 'PARTNER' } });
   // Delivery partners: their orders are entered at the POS, at the DP-P prices (here: about 20% more)

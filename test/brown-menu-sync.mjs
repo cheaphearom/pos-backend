@@ -4,7 +4,7 @@
 //  - preview: counts, new products, price changes and the price group's stores; nothing is saved
 //  - sync: products created, prices saved in the chosen price group only, sold in the price group's stores
 //  - a second sync with a new price: only that price changes (old -> new)
-//  - BROWN APP: prices saved, no store lists the items
+//  - DP-P: prices saved, no store lists the items
 //  - errors: unknown price group, empty menu, a cashier
 // Needs the API on :3000 with seed data. The products it makes are switched off at the end.
 const API = process.env.API_URL ?? 'http://localhost:3000/api/v1';
@@ -23,13 +23,13 @@ const list = (r) => r.data ?? r;
 
 const pgs = list((await call('GET', '/price-groups', { token: admin })).j);
 const all = pgs.find((g) => g.kind === 'ALL');
-const app = pgs.find((g) => g.kind === 'APP');
+const dpp = pgs.find((g) => g.kind === 'PARTNER');
 const stores = list((await call('GET', '/stores', { token: admin })).j);
 const groups = (await call('GET', '/store-groups', { token: admin })).j.groups;
 // a walk-in price group that a store group selects, with its stores
 const sg = groups.find((g) => g.priceGroup?.kind === 'STORE' && g.stores.length);
 const walkIn = pgs.find((g) => g.id === sg?.priceGroup?.id);
-ok(!!all && !!app && !!walkIn, `price groups found: ALL-P, BROWN APP and ${walkIn?.code ?? 'no walk-in price group (put a store group on one)'}`);
+ok(!!all && !!dpp && !!walkIn, `price groups found: ALL-P, DP-P and ${walkIn?.code ?? 'no walk-in price group (put a store group on one)'}`);
 // every store group that selects it
 const walkStores = groups.filter((g) => g.priceGroup?.id === walkIn?.id).flatMap((g) => g.stores.map((s) => s.code)).sort();
 
@@ -59,7 +59,7 @@ const rows = async (pid) => (await call('GET', `/store-groups/products/${pid}`, 
 const priceIn = (r, pgId) => r.groups?.find((g) => g.groupId === pgId)?.price ?? null;
 const r1 = await rows(pA.id);
 ok(near(priceIn(r1, walkIn.id), 3), `the price is saved in ${walkIn.code} (${priceIn(r1, walkIn.id)})`);
-ok(priceIn(r1, all.id) === null && priceIn(r1, app.id) === null, 'ALL-P and BROWN APP get no price');
+ok(priceIn(r1, all.id) === null && priceIn(r1, dpp.id) === null, 'ALL-P and DP-P get no price');
 if (walkStores[0]) {
   const st = stores.find((s) => s.code === walkStores[0]);
   const cat = (await call('GET', `/products/catalog?storeId=${st.id}`, { token: cashier })).j.products ?? [];
@@ -72,10 +72,10 @@ const s2 = await call('POST', '/products/brown-sync', { token: admin, body: { pr
 ok(s2.j.productsCreated === 0 && s2.j.pricesChanged === 1 && s2.j.pricesSame === 1, `second sync: 1 price changed, 1 the same (${s2.j.pricesChanged}/${s2.j.pricesSame})`);
 ok(near(s2.j.priceChanges?.[0]?.old, 3) && near(s2.j.priceChanges?.[0]?.new, 3.4), 'the change shows 3 -> 3.4');
 
-// 4. BROWN APP: prices, no stores
-const s3 = await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: app.id, response: menu(3.9) } });
-ok(s3.s === 201 && s3.j.stores.length === 0 && s3.j.addedToStores === 0, 'BROWN APP: no store lists the items');
-ok(near(priceIn(await rows(pA.id), app.id), 3.9), 'BROWN APP has its own price');
+// 4. DP-P: prices, no stores
+const s3 = await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: dpp.id, response: menu(3.9) } });
+ok(s3.s === 201 && s3.j.stores.length === 0 && s3.j.addedToStores === 0, 'DP-P: no store lists the items');
+ok(near(priceIn(await rows(pA.id), dpp.id), 3.9), 'DP-P has its own price');
 ok(near(priceIn(await rows(pA.id), walkIn.id), 3.4), `${walkIn.code} keeps its price`);
 
 // 5. errors

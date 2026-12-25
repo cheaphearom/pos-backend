@@ -208,15 +208,13 @@ enum PriceGroupKind {
   ALL
   /// DP-P: delivery partner orders (Grab, foodpanda...) in every store. Only one. Missing: the store's walk-in price.
   PARTNER
-  /// BROWN APP: every BROWN App order, in every store. Only one. Missing: the store's walk-in price.
-  APP
 }
 
-/// A named price list (e.g. AIRPORT-P). STORE price groups are selected by store groups; ALL-P, DP-P and BROWN APP
-/// (kinds ALL, PARTNER, APP: one each, made by the migrations) cannot be deleted.
+/// A named price list (e.g. AIRPORT-P). STORE price groups are selected by store groups; ALL-P and DP-P
+/// (kinds ALL, PARTNER: one each, made by the migrations) cannot be deleted. BROWN App orders use the store's price.
 model PriceGroup {
   id        String         @id @default(uuid()) @db.Uuid
-  /// Short code, e.g. RPARK, APP
+  /// Short code, e.g. RPARK
   code      String         @unique @db.VarChar(20)
   name      String         @unique @db.VarChar(80)
   kind      PriceGroupKind @default(STORE)
@@ -248,7 +246,7 @@ model GroupPrice {
 
 /// The options one product offers in one price group, with their price (e.g. sizes S +0.00, M +0.50).
 /// Same meaning as ProductOption, for a price group: a STORE price group's rows are copied to the ProductOption rows
-/// of every store in its store group; the APP price group's rows are used for BROWN App orders.
+/// of every store in its store group.
 model GroupOption {
   id           String   @id @default(uuid()) @db.Uuid
   priceGroupId String   @map("price_group_id") @db.Uuid

@@ -144,7 +144,7 @@ npm run test:price-groups
 monitoring, fault injection). `npm run test:smoke` is the end-to-end test of the whole API (about 300 checks); it
 needs the API running on fresh demo data (`npm run db:reset`), and so does `npm run test:stores` (products per
 store). `npm run test:store-groups` (store groups and their price group) `npm run test:partners` (delivery partners) `npm run test:option-types`
-(size / modifier / add-on) `npm run test:price-groups` (shared price groups, ALL-P, DP-P, BROWN APP, the partners each store sells on) `npm run test:zones` (zones and zone managers) and `npm run test:member-types` (member types and deals limited to them) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
+(size / modifier / add-on) `npm run test:price-groups` (shared price groups, ALL-P, DP-P, app orders at the store's price, the partners each store sells on) `npm run test:zones` (zones and zone managers) and `npm run test:member-types` (member types and deals limited to them) need the API running on demo data and clean up after themselves. The browser tests are in pos-frontend
 (`npm run test:monitor` there checks the System monitor page).
 
 The anomaly detector's tests are in the ml-detector repository.
@@ -176,9 +176,8 @@ price list (product prices, size prices and add-on prices). There are four kinds
 | `STORE` | e.g. `AIRPORT-P` | walk-in sales in the stores of the store groups that select it | yes |
 | `ALL` | `ALL-P` | walk-in sales in stores whose store group selects no price group (or with no store group), and every product missing in the selected price group | no |
 | `PARTNER` | `DP-P` | delivery partner orders (Grab, foodpanda...), the same price for every partner, in every store | no |
-| `APP` | `APP` (BROWN APP) | BROWN App and online orders, in every store | no |
 
-A **store group** (e.g. `AIRPORT-S`) **selects** a price group (`STORE` or ALL-P; never DP-P or BROWN APP). Several
+A **store group** (e.g. `AIRPORT-S`) **selects** a price group (`STORE` or ALL-P; never DP-P). Several
 store groups can select the same one (e.g. `AIRPORT-S` → `AIRPORT-P`, `BROWN-ROASTERY` → `ALL-P`). Each store is in
 at most one store group.
 
@@ -186,7 +185,9 @@ Price order:
 
 - **Walk-in** (till, dine-in, take-away): the store group's price group → ALL-P → the product's normal price.
 - **Delivery partner order**: DP-P → the store's walk-in price. Only on partners the store sells on (see below).
-- **BROWN App / online order**: BROWN APP → the store's walk-in price.
+- **BROWN App / online order**: the ordering store's walk-in price (its store group's price group → ALL-P → normal
+  price). E.g. an Iced Latte ordered from B008 costs B008's price. There is no BROWN APP price group: the migration
+  `20270102090000_remove_brown_app_price_group` removed it and its prices.
 
 For sized drinks and add-ons the same order applies per option group: the price group's size / add-on rows, else
 ALL-P's, else the option's own price.
@@ -194,7 +195,7 @@ ALL-P's, else the option's own price.
 - `GET/POST/PATCH/DELETE /price-groups` (Pricing → Price groups): each with its `kind`, `system` (ALL-P, DP-P, BROWN
   APP), the `storeGroups` that select it, its store count (ALL-P: also stores using it without selecting it) and price
   counts. Create and rename take `code`, `name`, `note`. Deleting a walk-in price group sends its store groups to
-  ALL-P; ALL-P, DP-P and BROWN APP cannot be deleted (`400`).
+  ALL-P; ALL-P and DP-P cannot be deleted (`400`).
 - A product's price in each price group (and its size prices) is set on the product screen, or with
   `PUT /store-groups/products/{productId}` and `PUT /products/{id}/size-prices` (`groupId` = the price group id; a
   store group id still works and means the price group it selects, or ALL-P). `null` = no own price (falls back as
@@ -204,8 +205,8 @@ ALL-P's, else the option's own price.
   to put a store in a group (or take it out: ALL-P). `GET /store-groups/{id}/join-preview?storeId=` lists the products
   whose price changes; the store simply takes the group's prices (nothing is copied from the store).
 - Each store's walk-in prices are copied into its `inventory.price_override` (database trigger) and `product_options`
-  rows (`GroupPricingService.sync`), so the POS, sales and online ordering read them as before. DP-P and BROWN APP
-  are read at the sale; the POS catalogue carries them as `partnerPrice` and `appPrice`.
+  rows (`GroupPricingService.sync`), so the POS, sales and online ordering read them as before. DP-P is read at
+  the sale; the POS catalogue carries it as `partnerPrice`.
 - The update (`20261230090000_price_group_kinds`, `20261230090100_shared_price_groups`) adds ALL-P and DP-P (empty),
   lets store groups share a price group, gives each store the delivery partners of its store group (a store without
   a group: every active partner), and **removes** the Dine-in / Take-away prices (`sale_type_prices`,
@@ -230,7 +231,7 @@ tax, total, paid with points, refunded, net, and each payment method; voided sal
 ## BROWN product sync (Products > Sync from BROWN)
 
 The POS does not call BROWN's menu API. A super admin (with **integrations**) copies BROWN's `list_item_menu_full`
-response from Postman, picks the **price group** the prices in it are for (e.g. ALL-P, AIRPORT-P, BROWN APP), and
+response from Postman, picks the **price group** the prices in it are for (e.g. ALL-P, AIRPORT-P, DP-P), and
 pastes it:
 
 - `POST /products/brown-sync/preview` `{ priceGroupId, response }`: what would change, saved nowhere: items, new and
@@ -246,7 +247,7 @@ What a sync does:
 - Each item's price (its cheapest size) is saved in the chosen price group only; other price groups keep theirs. Sizes
   (S / M / L, price difference to the cheapest), options and add-ons are saved for that price group too.
 - The price group's stores sell every synced item: a walk-in price group, the stores whose store group selects it;
-  ALL-P, the stores with no store group or whose group selects none. DP-P and BROWN APP are not a store's own prices,
+  ALL-P, the stores with no store group or whose group selects none. DP-P is not a store's own price,
   so no store list changes.
 - Categories (group > category with icons) and item points are the same for every price group.
 
@@ -400,7 +401,7 @@ Each drink option group (`modifier_groups`) has a `type`:
 
 | Type | What it is | Price |
 |---|---|---|
-| `SIZE` | The drink's size (Small / Medium / Large). Only one size group. | Per price group (walk-in, ALL-P, DP-P, BROWN APP). |
+| `SIZE` | The drink's size (Small / Medium / Large). Only one size group. | Per price group (walk-in, ALL-P, DP-P). |
 | `MODIFIER` | How the drink is made: sugar, ice, temperature. | Never: a modifier with a price is refused, and the till charges $0. |
 | `ADDON` | Extras the customer pays for: milk, extra shot, syrup. | The option's price, or its price in a price group. |
 
@@ -595,7 +596,7 @@ Useful endpoints for integrations:
 ### BROWN App orders
 
 BROWN's server sends each **paid** BROWN App order to the POS. The order becomes a sale in its store at the store's
-**BROWN APP** prices (the BROWN APP price group, then the store's price), goes to the barista / kitchen screen (and its printers), deducts stock, earns points
+**own prices** (its store group's price group → ALL-P → normal price), goes to the barista / kitchen screen (and its printers), deducts stock, earns points
 for a member with the same phone, and counts in reports with channel `BROWN`.
 
 1. A super admin creates an API key with the scope `brown:orders` (Administration → Integrations). Optionally limit

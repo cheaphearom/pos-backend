@@ -143,7 +143,7 @@ export class SalesService {
     if (!partner && dto.payments.some((x) => x.method === 'DELIVERY_PARTNER')) throw new BadRequestException('"Paid by partner" is only for delivery partner orders');
 
     // the sale type sets the price: dine-in, take-away or app (online order); a partner order uses the partner's prices
-    // online and BROWN App orders: BROWN APP prices; partner orders: DP-P; otherwise the store's walk-in price
+    // partner orders: DP-P; otherwise (BROWN App and online orders too) the store's walk-in price
     const app = !partner && (!!dto.onlineOrderId || !!opts.appOrder);
     const { lines, usage, coupon, priced } = await this.buildPricing({ ...dto, partnerId: partner?.id }, store, offlineAt, { online: app, brown: opts.brown, memberTypeId: opts.memberTypeId });
 
@@ -438,11 +438,9 @@ export class SalesService {
 
     // This store's own options per product (sizes with their price, the BROWN options a drink offers)
     const ownOptions = await productOptionsFor(this.prisma, dto.storeId, productIds);
-    // Delivery partner order: DP-P; app order: BROWN APP (both the same in every store). A product without a price
-    // there, and every other sale: the store's walk-in price (its price group, ALL-P, normal price).
-    const partnerSets = dto.partnerId
-      ? await channelPricesFor(this.prisma, 'PARTNER', productIds)
-      : opts.online ? await channelPricesFor(this.prisma, 'APP', productIds) : new Map();
+    // Delivery partner order: DP-P (the same in every store). A product without a price there, and every other sale
+    // (BROWN App and online orders too): the store's walk-in price (its price group, ALL-P, normal price).
+    const partnerSets = dto.partnerId ? await channelPricesFor(this.prisma, 'PARTNER', productIds) : new Map();
 
     const baseLines = dto.items.map((i) => {
       const prod = byId.get(i.productId)!;

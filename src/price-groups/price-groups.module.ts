@@ -5,8 +5,8 @@
  *  - Walk-in price groups (e.g. AIRPORT-P) are selected by store groups (Store groups page); several store groups can
  *    select the same one.
  *  - ALL-P: stores whose store group selects none, and the fallback for a product missing in the selected one.
- *  - DP-P: delivery partner orders in every store. BROWN APP: BROWN App orders in every store.
- * ALL-P, DP-P and BROWN APP are made by the migrations and cannot be deleted. Super admins, and admins allowed "pricing".
+ *  - DP-P: delivery partner orders in every store. BROWN App orders use the ordering store's price.
+ * ALL-P and DP-P are made by the migrations and cannot be deleted. Super admins, and admins allowed "pricing".
  */
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, Module, NotFoundException, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -41,7 +41,7 @@ const LIST = {
   _count: { select: { prices: true, options: true } },
 } as const;
 type Row = Prisma.PriceGroupGetPayload<{ select: typeof LIST }>;
-const SYSTEM: Record<string, string> = { ALL: 'ALL-P is every store\'s fallback', PARTNER: 'DP-P prices delivery partner orders', APP: 'BROWN APP prices BROWN App orders' };
+const SYSTEM: Record<string, string> = { ALL: 'ALL-P is every store\'s fallback', PARTNER: 'DP-P prices delivery partner orders' };
 /** extra: stores using ALL-P without selecting it (no store group, or a store group with no price group) */
 const view = ({ _count, storeGroups, ...g }: Row, extra = 0) => ({
   ...g,
@@ -62,7 +62,7 @@ export class PriceGroupsController {
     private readonly audit: AuditService,
   ) {}
 
-  /** Every price group (walk-in ones by name, then ALL-P, DP-P, BROWN APP) with the store groups selecting it */
+  /** Every price group (walk-in ones by name, then ALL-P, DP-P) with the store groups selecting it */
   @Roles(Role.SUPER_ADMIN) @Permission('pricing')
   @Get()
   async list() {
