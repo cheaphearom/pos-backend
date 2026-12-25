@@ -252,9 +252,9 @@ What a sync does:
   are updated; new items are created, with the BROWN price as their normal price.
 - Each item's price (its cheapest size) is saved in the chosen price group only; other price groups keep theirs. Sizes
   (S / M / L, price difference to the cheapest), options and add-ons are saved for that price group too.
-- The price group's stores sell every synced item: a walk-in price group, the stores whose store group selects it;
-  ALL-P, the stores with no store group or whose group selects none. DP-P is not a store's own price,
-  so no store list changes.
+- The synced items are listed (sold) in: a walk-in price group, the stores whose store group selects it; **ALL-P,
+  every store**, because ALL-P is also the price of a product missing in a store's own price group (a CITY store with
+  no CITY price for an item sells it at the ALL-P price). DP-P is not a store's own price, so no store list changes.
 - Categories (group > category with icons) and item points are the same for every price group.
 
 **BROWN items response.** The same dialog also takes BROWN's items response (`{ "@odata.count": 793, "value": [ { number,
@@ -276,7 +276,8 @@ only the fields the sync uses (a few hundred KB):
   not used;
 - an item with **no `itemPrices` row** (or none in effect today) is **not sold in that price group**: no product,
   price or store listing is made for it. If an earlier sync gave it a price there, that price (and its size / add-on
-  rows) is removed and the group's stores stop selling it; other price groups keep it. The preview lists these as
+  rows) is removed and the group's stores stop selling it, unless a store still has a price for it (its own price
+  group's, or ALL-P's): e.g. ALL-P drops an item, and CITY stores keep it when CITY prices it. The preview lists these as
   *Removed*;
 - new products go into the `itemCategoryCode` category (FOOD, DRINK); existing products keep their category;
 - `blocked: true` = the product is inactive (and active again when unblocked);
