@@ -414,6 +414,12 @@ model Product {
   name            String          @db.VarChar(200)
   /// Khmer name, shown when the screen is in Khmer
   nameKm          String?         @map("name_km") @db.VarChar(200)
+  /// Sizes of one drink share a base code (BROWN item number without -1S/-2S/-3S): the till shows one tile with a size picker
+  baseCode        String?         @map("base_code") @db.VarChar(50)
+  /// The tile's name for the sizes of one base code, e.g. "Pidor Coffee Frappe"
+  baseName        String?         @map("base_name") @db.VarChar(200)
+  /// This product's size within its base code, e.g. Small / Medium / Large
+  sizeName        String?         @map("size_name") @db.VarChar(30)
   description     String?
   categoryId      String?         @map("category_id") @db.Uuid
   unit            String          @default("pcs") @db.VarChar(20)
@@ -459,6 +465,7 @@ model Product {
 
   @@index([categoryId])
   @@index([name])
+  @@index([baseCode])
   @@map("products")
 }
 

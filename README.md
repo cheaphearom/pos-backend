@@ -256,6 +256,13 @@ is about 10 MB for 800 items, over the API's 2 MB limit, so the admin uploads it
 only the fields the sync uses (a few hundred KB):
 
 - one product per item `number` (each size is its own item, e.g. `FF-0715-1S` = Small), named `displayName`;
+- sizes: the end of the number is the size (`-1S` Small, `-2S` Medium, `-3S` Large) and the rest is the **base code**
+  (`FD-0836-2S` → `FD-0836`). Each product saves its base code, size and a **tile name** (`displayName` without
+  `-Small/-Medium/-Large`; when sizes disagree, the name most of them have, then the most recently changed one).
+  The till shows the sizes of one base code as **one tile** with its price range; tapping it opens a size picker
+  (Small $3.35 · Medium $4.15 · Large $4.75) and the picked size is added as its own product. A drink sold in one size
+  adds at once, its tile showing the name and the size. Typing or scanning one size's number adds that size directly.
+  The fields can be edited on the product form (Base code / Tile name / Size), so hand-made products can be grouped too;
 - `unitPrice` (rounded to cents) goes into the chosen price group; `itemPrices` (e.g. DP rows) and `storeGroup` are not used;
 - new products go into the `itemCategoryCode` category (FOOD, DRINK); existing products keep their category;
 - `blocked: true` = the product is inactive (and active again when unblocked);

@@ -39,6 +39,11 @@ export interface BrownItem {
   keepCategory?: boolean;
   /** Items response only: `points` holds the redeem points alone; the earn points set in the portal are kept */
   redeemOnly?: boolean;
+  /** Items response only: the drink this size belongs to (FD-0836-2S -> FD-0836), its tile name and this size
+   *  (1S Small, 2S Medium, 3S Large). null = not a sized item */
+  baseCode?: string | null;
+  baseName?: string | null;
+  sizeName?: string | null;
 }
 
 /** Name of the option group that holds the sizes */
@@ -209,6 +214,20 @@ const subGroupName = (v: unknown) => {
   return /^modif(y|ier)s?$/i.test(n) ? 'Modify' : n;
 };
 
+/** LS size codes at the end of an item number: FD-0836-1S = Small */
+const SIZE_BY_SUFFIX: Record<string, string> = { '1S': 'Small', '2S': 'Medium', '3S': 'Large' };
+/** The size word at the end of a name ("Latte-Medium"; BROWN once spelled it "Meduim") */
+const NAME_SIZE = /\s*-\s*(small|medium|meduim|large)\s*$/i;
+
+/** Base code, base name and size of an item: FD-0836-2S "Pidor Coffee Frappe-Medium" -> FD-0836, Pidor Coffee Frappe, Medium */
+export function brownSize(number: string, name: string): { baseCode: string | null; baseName: string | null; sizeName: string | null } {
+  const m = /^(.+)-([123]S)$/i.exec(number);
+  const fromName = NAME_SIZE.exec(name)?.[1]?.toLowerCase();
+  const sizeName = m ? SIZE_BY_SUFFIX[m[2].toUpperCase()] : fromName ? (fromName === 'meduim' ? 'Medium' : fromName[0].toUpperCase() + fromName.slice(1)) : null;
+  if (!m) return { baseCode: null, baseName: null, sizeName: null };
+  return { baseCode: m[1].slice(0, 50), baseName: name.replace(NAME_SIZE, '').trim().slice(0, 200) || name, sizeName };
+}
+
 /**
  * The items of a BROWN items response, one per item number. Each size is its own item (FF-0715-1S is the Small),
  * so an item has no sizes. unitPrice is the price of the price group picked in the sync; itemPrices (other price
@@ -262,9 +281,24 @@ export function parseBrownItems(response: unknown): BrownItem[] {
       active: it?.blocked !== true,
       keepCategory: true,
       redeemOnly: true,
-    });
+      ...brownSize(sku, clean(it?.displayName, 200) || clean(it?.displayName2, 200) || sku),
+      modified: String(it?.lastModifiedDateTime ?? ''),
+    } as BrownItem & { modified: string });
   }
-  return [...out.values()];
+  // the sizes of one drink get one tile name: the one most of them have (a tie: the most recently changed item's)
+  const byBase = new Map<string, (BrownItem & { modified: string })[]>();
+  for (const i of out.values() as Iterable<BrownItem & { modified: string }>) if (i.baseCode) byBase.set(i.baseCode, [...(byBase.get(i.baseCode) ?? []), i]);
+  for (const sizes of byBase.values()) {
+    if (sizes.length < 2) continue;
+    const votes = new Map<string, { n: number; latest: string }>();
+    for (const i of sizes) {
+      const v = votes.get(i.baseName!) ?? { n: 0, latest: '' };
+      votes.set(i.baseName!, { n: v.n + 1, latest: i.modified > v.latest ? i.modified : v.latest });
+    }
+    const name = [...votes].sort((a, b) => b[1].n - a[1].n || b[1].latest.localeCompare(a[1].latest))[0][0];
+    for (const i of sizes) i.baseName = name;
+  }
+  return [...out.values()].map(({ modified: _, ...i }: any) => i as BrownItem);
 }
 
 /** A price the sync sets or changes in the price group */
@@ -455,7 +489,7 @@ export class BrownService {
     // Products: same SKU = update name, picture and category; new SKU = create (no stock tracking, no recipe yet)
     const existing = await tx.product.findMany({
       where: { sku: { in: items.map((i) => i.sku) } },
-      select: { id: true, sku: true, name: true, imageUrl: true, categoryId: true, isActive: true },
+      select: { id: true, sku: true, name: true, imageUrl: true, categoryId: true, isActive: true, baseCode: true, baseName: true, sizeName: true },
     });
     const bySku = new Map(existing.map((p) => [p.sku, p]));
     // an existing product that keeps its category needs none from BROWN
@@ -471,6 +505,9 @@ export class BrownService {
         ...(i.imageUrl && p.imageUrl !== i.imageUrl && !p.imageUrl?.startsWith('/api/v1/products/') && { imageUrl: i.imageUrl }),
         ...(!i.keepCategory && p.categoryId !== catOf(i) && { categoryId: catOf(i) }),
         ...(i.active !== undefined && p.isActive !== i.active && { isActive: i.active }),
+        ...(i.baseCode !== undefined && p.baseCode !== i.baseCode && { baseCode: i.baseCode }),
+        ...(i.baseName !== undefined && p.baseName !== i.baseName && { baseName: i.baseName }),
+        ...(i.sizeName !== undefined && p.sizeName !== i.sizeName && { sizeName: i.sizeName }),
       };
       if (Object.keys(data).length) {
         await tx.product.update({ where: { id: p.id }, data });
@@ -481,7 +518,7 @@ export class BrownService {
     if (fresh.length) {
       // a new product's normal price is the BROWN price it first comes with
       await tx.product.createMany({
-        data: fresh.map((i) => ({ sku: i.sku, name: i.name, categoryId: catOf(i), sellPrice: i.price, imageUrl: i.imageUrl, trackStock: false, unit: 'pcs', isActive: i.active ?? true })),
+        data: fresh.map((i) => ({ sku: i.sku, name: i.name, categoryId: catOf(i), sellPrice: i.price, imageUrl: i.imageUrl, trackStock: false, unit: 'pcs', isActive: i.active ?? true, baseCode: i.baseCode ?? null, baseName: i.baseName ?? null, sizeName: i.sizeName ?? null })),
         skipDuplicates: true,
       });
     }

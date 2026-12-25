@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
-import { isItemsResponse, parseBrownItems, parseBrownMenu } from './brown.service';
+import { brownSize, isItemsResponse, parseBrownItems, parseBrownMenu } from './brown.service';
 
 // Shaped like BROWN's items response (fields the parser does not read are left out)
 const sub = (description: string, codes: { description: string; triggerCode?: string; totalAmount?: number }[]) => ({
@@ -50,5 +50,31 @@ describe('BROWN items response', () => {
     const salmon = parseBrownItems(response)[2];
     expect(salmon.active).toBe(false);
     expect(salmon.modifiers[0].group).toBe('Modify');
+  });
+
+  it('reads the size and base code from the item number (1S Small, 2S Medium, 3S Large)', () => {
+    expect(brownSize('FD-0836-1S', 'Pidor Coffee Frappe-Small')).toEqual({ baseCode: 'FD-0836', baseName: 'Pidor Coffee Frappe', sizeName: 'Small' });
+    expect(brownSize('FD-0836-2S', 'Pidor Coffee Frappe-Medium')).toEqual({ baseCode: 'FD-0836', baseName: 'Pidor Coffee Frappe', sizeName: 'Medium' });
+    expect(brownSize('FD-0836-3S', 'Pidor Coffee Frappe - Large ')).toEqual({ baseCode: 'FD-0836', baseName: 'Pidor Coffee Frappe', sizeName: 'Large' });
+    // a name without a size word keeps its name; numbers without a size code are not grouped
+    expect(brownSize('FF-0621-1S', 'PV-Roasted Steak Sandwich')).toEqual({ baseCode: 'FF-0621', baseName: 'PV-Roasted Steak Sandwich', sizeName: 'Small' });
+    expect(brownSize('ITM0000000010', 'aa')).toEqual({ baseCode: null, baseName: null, sizeName: null });
+  });
+
+  it('gives the sizes of one drink one tile name, even when their names differ', () => {
+    const items = parseBrownItems({
+      value: [
+        { number: 'FE-0110-1S', displayName: 'Tnaot Latte-Small', unitPrice: 3, lastModifiedDateTime: '2026-01-01T00:00:00Z', itemModifiers: [] },
+        { number: 'FE-0110-2S', displayName: 'Tnaot Latte-Meduim', unitPrice: 3.5, lastModifiedDateTime: '2026-01-02T00:00:00Z', itemModifiers: [] },
+        { number: 'FD-0711-1S', displayName: 'Testing Drink-Small', unitPrice: 3, lastModifiedDateTime: '2026-01-01T00:00:00Z', itemModifiers: [] },
+        { number: 'FD-0711-2S', displayName: 'Memory of Hongkong-Medium', unitPrice: 3.5, lastModifiedDateTime: '2026-06-01T00:00:00Z', itemModifiers: [] },
+      ],
+    });
+    const by = Object.fromEntries(items.map((i) => [i.sku, i]));
+    expect([by['FE-0110-1S'].baseName, by['FE-0110-2S'].baseName, by['FE-0110-2S'].sizeName]).toEqual(['Tnaot Latte', 'Tnaot Latte', 'Medium']);
+    // a tie: the most recently changed size's name
+    expect([by['FD-0711-1S'].baseName, by['FD-0711-2S'].baseName]).toEqual(['Memory of Hongkong', 'Memory of Hongkong']);
+    // the product keeps BROWN's full name; only the tile uses the base name
+    expect(by['FD-0711-1S'].name).toBe('Testing Drink-Small');
   });
 });
