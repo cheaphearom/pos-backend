@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
-// API test: BROWN product sync from a BROWN items response ({ "@odata.count", value: [ { number, unitPrice, ... } ] }).
-//  - one product per item number; unitPrice goes into the chosen price group only (itemPrices are not used)
+// API test: BROWN product sync from a BROWN items response ({ "@odata.count", value: [ { number, itemPrices, ... } ] }).
+//  - one product per item number; the price is itemPrices[].unitPriceInclVAT (the row in effect today), saved in the
+//    chosen price group only; unitPrice is not used
+//  - no itemPrices row = not sold in that price group: nothing made; an earlier sync's price and store listing removed
 //  - new products get the item category (FOOD); a product moved to another category keeps it on the next sync
 //  - blocked items are synced as inactive; unblocked again = active
 //  - item modifiers: free choices (Modify) and paid extras (Extra) with their price
@@ -25,16 +27,19 @@ const dp = pgs.find((g) => g.kind === 'PARTNER');
 const A = `E2E-FF-${run}-1S`, B = `E2E-FB-${run}-1S`;
 
 const sub = (description, codes) => ({ description, infocodePrompt: 'Select FOOD', infocodeSubCodes: codes.map((c) => ({ triggerFunction: 'Item', triggerCode: '', totalAmount: 0, ...c })) });
-const items = ({ price = 5.300000000000001, blocked = false, redeem = 83 } = {}) => ({
+const ip = (price, startingDate = '2025-01-01', endingDate = '0001-01-01') => ({ sourceNo: 'ALL', unitPrice: price, unitPriceInclVAT: price, startingDate, endingDate });
+const C = `E2E-FX-${run}-1S`;
+const items = ({ price = 5.300000000000001, blocked = false, redeem = 83, aSold = true } = {}) => ({
   '@odata.count': 2,
   value: [
-    { number: A, storeGroup: '', displayName: `E2E Rib Noodle ${run}-Small`, displayName2: 'E2E Rib Noodle', itemCategoryCode: 'FOOD', blocked, unitRedeem: redeem, unitPrice: price, priceIncludesTax: true,
-      itemPrices: [{ sourceNo: 'DP', unitPrice: 9.99, startingDate: '2026-12-16', endingDate: '0001-01-01' }],
+    { number: A, storeGroup: '', displayName: `E2E Rib Noodle ${run}-Small`, displayName2: 'E2E Rib Noodle', itemCategoryCode: 'FOOD', blocked, unitRedeem: redeem, unitPrice: 9.99, priceIncludesTax: true,
+      itemPrices: aSold ? [ip(5.05, '2025-01-14', '2025-12-16'), ip(price, '2025-12-16')] : [],
       itemModifiers: [{ infocodeCode: 'E2E', itemSubModifiers: [
         sub('Modify', [{ description: 'No Cheese', triggerFunction: 'Text_x0020_Modifier' }, { description: 'Panini Bread\n', triggerFunction: 'Text_x0020_Modifier' }]),
         sub('Extra', [{ description: 'Extra French Fried', triggerCode: 'IR-00311', totalAmount: 1, priceType: 'Price' }]),
       ] }] },
-    { number: B, storeGroup: 'ALL', displayName: `E2E Lava Salmon ${run}-Small`, itemCategoryCode: 'FOOD', blocked: true, unitRedeem: 50, unitPrice: 5.8, itemPrices: [], itemModifiers: [] },
+    { number: B, storeGroup: 'ALL', displayName: `E2E Lava Salmon ${run}-Small`, itemCategoryCode: 'FOOD', blocked: true, unitRedeem: 50, unitPrice: 5.8, itemPrices: [ip(5.8)], itemModifiers: [] },
+    { number: C, storeGroup: 'ALL', displayName: `E2E Not In Group ${run}-Small`, itemCategoryCode: 'FOOD', unitRedeem: 50, unitPrice: 4, itemPrices: [], itemModifiers: [] },
   ],
 });
 const findP = async (sku) => list((await call('GET', `/products?search=${encodeURIComponent(sku)}&includeInactive=true`, { token: admin })).j).find((p) => p.sku === sku);
@@ -44,7 +49,8 @@ const priceIn = (r, pgId) => r.groups?.find((g) => g.groupId === pgId)?.price ??
 // 1. preview
 const pv = await call('POST', '/products/brown-sync/preview', { token: admin, body: { priceGroupId: all.id, response: items() } });
 ok(pv.s === 201 && pv.j.preview && pv.j.items === 2 && pv.j.productsCreated === 2, `preview: 2 items, 2 new (${pv.j.message ?? pv.j.items})`);
-ok(near(pv.j.newProducts.find((p) => p.sku === A)?.price, 5.3), 'unitPrice is rounded to 5.30');
+ok(near(pv.j.newProducts.find((p) => p.sku === A)?.price, 5.3), 'the price is the current itemPrices unitPriceInclVAT, rounded to 5.30 (not unitPrice 9.99, not the old 5.05)');
+ok(pv.j.notSold === 1 && !pv.j.newProducts.some((p) => p.sku === C), `the item with no itemPrices is not sold in ${all.code}: skipped (${pv.j.notSold})`);
 ok(!(await findP(A)), 'the preview saved no product');
 
 // 2. sync into ALL-P
@@ -56,6 +62,7 @@ const cats = (await call('GET', '/categories', { token: admin })).j;
 const food = cats.find((c) => c.name.toLowerCase() === 'food');
 ok(!!food && pA.categoryId === food.id, 'a new product goes into category FOOD');
 ok(pA.isActive === true && pB?.isActive === false, `blocked item is inactive (${pA?.isActive}/${pB?.isActive})`);
+ok(!(await findP(C)), 'no product is made for the item with no itemPrices');
 const r1 = await rows(pA.id);
 ok(near(priceIn(r1, all.id), 5.3), `price saved in ${all.code} (${priceIn(r1, all.id)})`);
 ok(!dp || priceIn(r1, dp.id) === null, 'DP-P gets no price from itemPrices');
@@ -82,15 +89,25 @@ const pts = (await call('GET', `/products/${pA.id}`, { token: admin })).j.points
 ok(pts.length === 1 && pts[0].earn === 40 && pts[0].redeem === 90, `earn kept, redeem from BROWN (${JSON.stringify(pts)})`);
 const s3 = await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: all.id, response: items({ price: 5.4, redeem: 90, blocked: true }) } });
 ok(s3.s === 201 && (await findP(A)).isActive === false && s3.j.pointsUpdated === 0 && s3.j.pricesChanged === 0, 'blocked in BROWN = inactive; nothing else changes');
+// no longer in the price group: its price goes and the group's stores stop selling it
+await call('PATCH', `/products/${pA.id}`, { token: admin, body: { isActive: true } });
+const s5 = await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: all.id, response: items({ aSold: false }) } });
+ok(s5.s === 201 && s5.j.notSold === 2 && s5.j.removed.some((x) => x.sku === A) && s5.j.unlistedFromStores === s5.j.stores.length, `A without itemPrices: removed from ${all.code} (${s5.j.removed?.length} removed, ${s5.j.unlistedFromStores} store listings)`);
+ok(priceIn(await rows(pA.id), all.id) === null, `A has no ${all.code} price any more`);
+const cat5 = st ? (await call('GET', `/products/catalog?storeId=${st.id}`, { token: admin })).j.products ?? [] : [];
+ok(!cat5.some((x) => x.sku === A), `${st?.code} no longer sells A`);
+// back in the group: priced and listed again
+const s6 = await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: all.id, response: items({ price: 5.4 }) } });
+ok(s6.s === 201 && near(priceIn(await rows(pA.id), all.id), 5.4) && s6.j.addedToStores >= 1, `A back in ${all.code} at 5.40 and listed again (${s6.j.addedToStores})`);
 
 // clean up
-for (const sku of [A, B]) { const p = await findP(sku); if (p) await call('PATCH', `/products/${p.id}`, { token: admin, body: { isActive: false } }); }
+for (const sku of [A, B, C]) { const p = await findP(sku); if (p) await call('PATCH', `/products/${p.id}`, { token: admin, body: { isActive: false } }); }
 // 4. sizes of one drink: base code, tile name and size; one-size items too
 const base = `E2E-FD-${run}`;
 const sized = { value: [
-  { number: `${base}-1S`, displayName: `E2E Frappe ${run}-Small`, itemCategoryCode: 'DRINK', unitPrice: 3.35, unitRedeem: 45, lastModifiedDateTime: '2026-01-01T00:00:00Z', itemModifiers: [] },
-  { number: `${base}-2S`, displayName: `E2E Frappe ${run}-Meduim`, itemCategoryCode: 'DRINK', unitPrice: 4.15, unitRedeem: 56, lastModifiedDateTime: '2026-01-01T00:00:00Z', itemModifiers: [] },
-  { number: `${base}-3S`, displayName: `E2E Frappe ${run}-Large`, itemCategoryCode: 'DRINK', unitPrice: 4.75, unitRedeem: 65, lastModifiedDateTime: '2026-01-01T00:00:00Z', itemModifiers: [] },
+  { number: `${base}-1S`, displayName: `E2E Frappe ${run}-Small`, itemCategoryCode: 'DRINK', itemPrices: [ip(3.35)], unitRedeem: 45, lastModifiedDateTime: '2026-01-01T00:00:00Z', itemModifiers: [] },
+  { number: `${base}-2S`, displayName: `E2E Frappe ${run}-Meduim`, itemCategoryCode: 'DRINK', itemPrices: [ip(4.15)], unitRedeem: 56, lastModifiedDateTime: '2026-01-01T00:00:00Z', itemModifiers: [] },
+  { number: `${base}-3S`, displayName: `E2E Frappe ${run}-Large`, itemCategoryCode: 'DRINK', itemPrices: [ip(4.75)], unitRedeem: 65, lastModifiedDateTime: '2026-01-01T00:00:00Z', itemModifiers: [] },
 ] };
 const s4 = await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: all.id, response: sized } });
 ok(s4.s === 201 && s4.j.productsCreated === 3, `sizes: 3 new products (${s4.j.message ?? s4.j.productsCreated})`);

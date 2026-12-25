@@ -252,7 +252,7 @@ What a sync does:
 - Categories (group > category with icons) and item points are the same for every price group.
 
 **BROWN items response.** The same dialog also takes BROWN's items response (`{ "@odata.count": 793, "value": [ { number,
-displayName, itemCategoryCode, blocked, unitPrice, unitRedeem, itemModifiers, ... } ] }`), found by its `value` list. It
+displayName, itemCategoryCode, blocked, itemPrices, unitRedeem, itemModifiers, ... } ] }`), found by its `value` list. It
 is about 10 MB for 800 items, over the API's 2 MB limit, so the admin uploads it as a .json file and the browser sends
 only the fields the sync uses (a few hundred KB):
 
@@ -264,7 +264,14 @@ only the fields the sync uses (a few hundred KB):
   (Small $3.35 · Medium $4.15 · Large $4.75) and the picked size is added as its own product. A drink sold in one size
   adds at once, its tile showing the name and the size. Typing or scanning one size's number adds that size directly.
   The fields can be edited on the product form (Base code / Tile name / Size), so hand-made products can be grouped too;
-- `unitPrice` (rounded to cents) goes into the chosen price group; `itemPrices` (e.g. DP rows) and `storeGroup` are not used;
+- the price is `itemPrices[].unitPriceInclVAT` (rounded to cents), saved in the chosen price group. The response is
+  for one price group, so an item normally has one row; with several, the row in effect today (starting date on or
+  before today, no ending date `0001-01-01` or one not passed; `REPORT_TIMEZONE`). `unitPrice` and `storeGroup` are
+  not used;
+- an item with **no `itemPrices` row** (or none in effect today) is **not sold in that price group**: no product,
+  price or store listing is made for it. If an earlier sync gave it a price there, that price (and its size / add-on
+  rows) is removed and the group's stores stop selling it; other price groups keep it. The preview lists these as
+  *Removed*;
 - new products go into the `itemCategoryCode` category (FOOD, DRINK); existing products keep their category;
 - `blocked: true` = the product is inactive (and active again when unblocked);
 - each item modifier sub-group (`Modify`, `Extra`) becomes an option group: choices with a `totalAmount` are paid extras

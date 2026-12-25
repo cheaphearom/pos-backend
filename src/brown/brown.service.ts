@@ -2,7 +2,7 @@
 // Proprietary and confidential: see the LICENSE file.
 import { UnprocessableEntityException, BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { OptionGroupType, Prisma } from '@prisma/client';
-import { brownConfig } from '../config';
+import { brownConfig, REPORT_TIMEZONE } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { PriceHistoryService } from '../prices/price-history.module';
 import { GroupPricingService } from '../store-groups/group-pricing.service';
@@ -44,6 +44,8 @@ export interface BrownItem {
   baseCode?: string | null;
   baseName?: string | null;
   sizeName?: string | null;
+  /** Items response only: no itemPrices row (in effect today), so not sold in the synced price group */
+  notSold?: boolean;
 }
 
 /** Name of the option group that holds the sizes */
@@ -202,10 +204,33 @@ export function parseBrownMenu(response: unknown): BrownItem[] {
   return [...best.values()].map(({ rank: _, ...item }) => item);
 }
 
-/** The BROWN items response: { "@odata.count": 793, "value": [ { number, displayName, unitPrice, itemModifiers, ... } ] } */
+/** Today's date (YYYY-MM-DD) where the business is (REPORT_TIMEZONE) */
+export function todayLocal(timeZone = REPORT_TIMEZONE, now = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+
+/**
+ * The itemPrices row in effect on `today`: starting date on or before it and no ending date (0001-01-01) or one on
+ * or after it; several (BROWN normally sends one): the latest starting date. None: the item is not sold in the
+ * synced price group. Its price is unitPriceInclVAT.
+ */
+export function currentItemPrice(rows: unknown, today: string): number | null {
+  const ok = (Array.isArray(rows) ? rows : []).filter((r: any) => {
+    const from = String(r?.startingDate ?? '').slice(0, 10), to = String(r?.endingDate ?? '').slice(0, 10);
+    return (!from || from <= today) && (!to || to.startsWith('0001') || to >= today);
+  });
+  ok.sort((a: any, b: any) => String(b?.startingDate ?? '').localeCompare(String(a?.startingDate ?? '')));
+  return ok.length ? money(ok[0]?.unitPriceInclVAT ?? ok[0]?.unitPrice) : null;
+}
+
+/** The BROWN items response: { "@odata.count": 793, "value": [ { number, displayName, itemPrices, itemModifiers, ... } ] } */
 export function isItemsResponse(v: unknown): boolean {
   const list = (v as any)?.value;
-  return Array.isArray(list) && list.some((x: any) => x && typeof x === 'object' && 'number' in x && 'unitPrice' in x);
+  return Array.isArray(list) && list.some((x: any) => x && typeof x === 'object' && 'number' in x && ('itemPrices' in x || 'unitPrice' in x));
 }
 
 /** "Modifier" and "Modify" are the same choice for the cashier */
@@ -230,16 +255,17 @@ export function brownSize(number: string, name: string): { baseCode: string | nu
 
 /**
  * The items of a BROWN items response, one per item number. Each size is its own item (FF-0715-1S is the Small),
- * so an item has no sizes. unitPrice is the price of the price group picked in the sync; itemPrices (other price
- * groups) and storeGroup are not used. Each item modifier sub-group ("Modify", "Extra") becomes an option group:
+ * so an item has no sizes. The price is itemPrices[].unitPriceInclVAT (the row in effect today, see
+ * currentItemPrice); an item with no such row is not sold in the price group picked in the sync (notSold).
+ * unitPrice and storeGroup are not used. Each item modifier sub-group ("Modify", "Extra") becomes an option group:
  * choices with a price are paid extras, the others free choices.
  */
-export function parseBrownItems(response: unknown): BrownItem[] {
+export function parseBrownItems(response: unknown, today = todayLocal()): BrownItem[] {
   const out = new Map<string, BrownItem>();
   for (const it of (response as any)?.value ?? []) {
     const sku = clean(it?.number, 51);
-    const price = money(it?.unitPrice);
-    if (!sku || sku.length > 50 || price === null || out.has(sku)) continue;
+    if (!sku || sku.length > 50 || out.has(sku)) continue;
+    const price = currentItemPrice(it?.itemPrices, today);
     const modifiers = new Map<string, Map<string, string | null>>();
     const addons = new Map<string, Map<string, { price: number; code: string | null }>>();
     for (const m of Array.isArray(it?.itemModifiers) ? it.itemModifiers : []) {
@@ -272,7 +298,8 @@ export function parseBrownItems(response: unknown): BrownItem[] {
       categoryIcon: null,
       categoryActiveIcon: null,
       points: it?.unitRedeem !== undefined ? [{ size: '', earn: 0, redeem: pts(it.unitRedeem) }] : null,
-      price,
+      price: price ?? 0,
+      ...(price === null && { notSold: true }),
       // the response lists every item's modifiers: an item with none offers none
       hasDetail: true,
       sizes: [],
@@ -322,6 +349,12 @@ export interface BrownMenuSyncResult {
   optionsUpdated: number;
   /** Items whose loyalty points changed */
   pointsUpdated: number;
+  /** Items response: items with no price (itemPrices) in this price group, so not sold there and skipped */
+  notSold: number;
+  /** Of those, products an earlier sync had put in this price group: its price removed, taken off its stores */
+  removed: { sku: string; name: string }[];
+  /** Store listings removed for them */
+  unlistedFromStores: number;
   /** New products and price changes, to check before syncing (the first 500 of each) */
   newProducts: { sku: string; name: string; price: number }[];
   priceChanges: BrownPriceChange[];
@@ -464,7 +497,7 @@ export class BrownService {
   private items(response: unknown): BrownItem[] {
     if (isItemsResponse(response)) {
       const items = parseBrownItems(response);
-      if (!items.length) throw new UnprocessableEntityException('The BROWN items response has no items with a number and a unitPrice.');
+      if (!items.some((i) => !i.notSold)) throw new UnprocessableEntityException('No item in the BROWN items response has a price (itemPrices with unitPriceInclVAT in effect today), so none is sold in this price group.');
       return items;
     }
     const items = parseBrownMenu(response);
@@ -483,9 +516,12 @@ export class BrownService {
     return [];
   }
 
-  private async apply(tx: Prisma.TransactionClient, priceGroupId: string, items: BrownItem[], preview: boolean): Promise<BrownMenuSyncResult> {
+  private async apply(tx: Prisma.TransactionClient, priceGroupId: string, all: BrownItem[], preview: boolean): Promise<BrownMenuSyncResult> {
     const pg = await tx.priceGroup.findUnique({ where: { id: priceGroupId }, select: { id: true, code: true, name: true, kind: true } });
     if (!pg) throw new NotFoundException('Price group not found');
+    // items response: an item with no price in this price group is not sold there; nothing is made for it
+    const items = all.filter((i) => !i.notSold);
+    const notSold = all.filter((i) => i.notSold);
     // Products: same SKU = update name, picture and category; new SKU = create (no stock tracking, no recipe yet)
     const existing = await tx.product.findMany({
       where: { sku: { in: items.map((i) => i.sku) } },
@@ -559,10 +595,30 @@ export class BrownService {
       addedToStores = relisted.count + created.count;
     }
 
+    // Not sold in this price group any more: an earlier sync's price and size / add-on rows go, and its stores stop
+    // selling it (other price groups' stores keep it)
+    const gone = notSold.length
+      ? await tx.product.findMany({
+          where: { sku: { in: notSold.map((i) => i.sku) }, OR: [{ groupPrices: { some: { priceGroupId } } }, { groupOptions: { some: { priceGroupId } } }] },
+          select: { id: true, sku: true, name: true },
+        })
+      : [];
+    let unlistedFromStores = 0;
+    if (gone.length) {
+      const goneIds = gone.map((p) => p.id);
+      await tx.groupPrice.deleteMany({ where: { priceGroupId, productId: { in: goneIds } } });
+      await tx.groupOption.deleteMany({ where: { priceGroupId, productId: { in: goneIds } } });
+      if (stores.length) {
+        unlistedFromStores = (await tx.inventory.updateMany({ where: { storeId: { in: stores.map((s) => s.id) }, productId: { in: goneIds }, isListed: true }, data: { isListed: false } })).count;
+      }
+      // cashier screens download them again
+      await tx.product.updateMany({ where: { id: { in: goneIds } }, data: { updatedAt: new Date() } });
+    }
+
     const optionsUpdated = await this.syncOptions(tx, priceGroupId, items.filter((i) => i.hasDetail), prod);
     const pointsUpdated = await this.syncPoints(tx, items, prod);
     // every store using the price group gets the prices and options (a preview is rolled back: no need)
-    if (!preview) await this.pricing.syncPriceGroups(tx, [priceGroupId], productIds);
+    if (!preview) await this.pricing.syncPriceGroups(tx, [priceGroupId], [...productIds, ...gone.map((p) => p.id)]);
 
     return {
       preview,
@@ -577,6 +633,9 @@ export class BrownService {
       addedToStores,
       optionsUpdated,
       pointsUpdated,
+      notSold: notSold.length,
+      removed: gone.slice(0, LIST_MAX).map((p) => ({ sku: p.sku, name: p.name })),
+      unlistedFromStores,
       newProducts: fresh.slice(0, LIST_MAX).map((i) => ({ sku: i.sku, name: i.name, price: i.price })),
       priceChanges: priceChanges.slice(0, LIST_MAX),
     };
