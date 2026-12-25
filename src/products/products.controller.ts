@@ -10,7 +10,7 @@ import { ApiBearerAuth, ApiSecurity, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { CurrentPrincipal, Permission, Public, Roles, Scopes } from '../common/decorators';
 import { assertStoreAccess, Principal } from '../common/principal';
-import { BulkPriceDto, BulkUpsertProductsDto, CreateProductDto, PartnerSoldOutDto, ProductQueryDto, SetPointsDto, SetSizePricesDto, UpdateProductDto } from './products.dto';
+import { BulkPriceDto, BulkUpsertProductsDto, CreateProductDto, PartnerSoldOutDto, ProductQueryDto, SetPointsDto, SetSizePricesDto, UpdateProductDto, BulkKitchenStationDto } from './products.dto';
 import { ProductsService } from './products.service';
 import { priceChangeLabel, priceChangeWhere, PriceScheduleService, SchedulePriceDto } from './price-schedule';
 import { metaOf, PriceHistoryService } from '../prices/price-history.module';
@@ -236,6 +236,17 @@ export class ProductsController {
   @HttpCode(200)
   cancelPriceSchedule(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return this.schedules.cancel(p, id);
+  }
+
+  /** Kitchen station of many products at once (e.g. drinks to Hot Drink / Cold Drink); empty = by category again. */
+  @Roles(Role.SUPER_ADMIN) @Permission('products')
+  @Scopes('products:write')
+  @Put('kitchen-station')
+  async kitchenStation(@CurrentPrincipal() p: Principal, @Body() dto: BulkKitchenStationDto) {
+    const station = dto.station?.trim() || null;
+    const r = await this.prisma.product.updateMany({ where: { id: { in: dto.productIds } }, data: { kitchenStation: station } });
+    this.audit.add(p, { action: 'PRODUCT_STATIONS_SET', entityType: 'product', summary: `Kitchen station of ${r.count} product(s) set to ${station ?? 'their category\'s station'}` });
+    return { changed: r.count, station };
   }
 
   /** Create or update up to 1000 products at once, matched by SKU. */

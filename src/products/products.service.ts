@@ -332,6 +332,8 @@ export class ProductsService {
         trackStock: true, isActive: true, categoryId: true, imageUrl: true, isIngredient: true,
         // sizes of one drink: one tile with a size picker
         baseCode: true, baseName: true, sizeName: true,
+        // kitchen ticket station by name (else the category's station)
+        kitchenStation: true,
         inventory: { where: { storeId }, select: { quantity: true, priceOverride: true, isListed: true, partnerSoldOut: true } },
         modifierGroups: { orderBy: { sortOrder: 'asc' }, select: { groupId: true } },
         // loyalty points per size (earn when bought, redeem = pay for it with points)

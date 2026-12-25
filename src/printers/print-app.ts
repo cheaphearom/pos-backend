@@ -355,27 +355,33 @@ export class PrintAgentController {
     return a;
   }
 
-  /** Hands over the store's waiting jobs (and jobs taken but not answered in time) */
+  /**
+   * Hands over the store's waiting jobs (and jobs taken but not answered in time). A store can run several print apps
+   * (one per counter PC): each job is claimed by exactly one of them, so a slip never prints twice.
+   */
   private async take(storeId: string) {
     const stale = new Date(Date.now() - RESEND_MS);
     const retryAfter = new Date(Date.now() - RETRY_MS);
     await this.prisma.printJob.updateMany({ where: { storeId, status: PrintJobStatus.SENT, sentAt: { lt: stale }, attempts: { gte: MAX_TRIES } }, data: { status: PrintJobStatus.FAILED, error: 'The print app did not answer', doneAt: new Date() } });
-    return this.prisma.$transaction(async (tx) => {
-      const rows = await tx.printJob.findMany({
-        where: {
-          storeId, printer: { isActive: true },
-          OR: [
-            { status: PrintJobStatus.QUEUED, attempts: 0 },
-            { status: PrintJobStatus.QUEUED, sentAt: { lt: retryAfter } }, // a failed try, after the pause
-            { status: PrintJobStatus.SENT, sentAt: { lt: stale } },
-          ],
-        },
-        orderBy: { createdAt: 'asc' }, take: 20,
-        select: { id: true, printerId: true, kind: true, title: true, copies: true, openDrawer: true, image: true, createdAt: true },
-      });
-      if (rows.length) await tx.printJob.updateMany({ where: { id: { in: rows.map((r) => r.id) } }, data: { status: PrintJobStatus.SENT, sentAt: new Date(), attempts: { increment: 1 } } });
-      return rows;
+    const rows = await this.prisma.printJob.findMany({
+      where: {
+        storeId, printer: { isActive: true },
+        OR: [
+          { status: PrintJobStatus.QUEUED, attempts: 0 },
+          { status: PrintJobStatus.QUEUED, sentAt: { lt: retryAfter } }, // a failed try, after the pause
+          { status: PrintJobStatus.SENT, sentAt: { lt: stale } },
+        ],
+      },
+      orderBy: { createdAt: 'asc' }, take: 20,
+      select: { id: true, printerId: true, kind: true, title: true, copies: true, openDrawer: true, image: true, createdAt: true, status: true, attempts: true },
     });
+    // claim each job only if nobody changed it since it was read: another print app that got there first wins
+    const mine = [];
+    for (const { status, attempts, ...r } of rows) {
+      const got = await this.prisma.printJob.updateMany({ where: { id: r.id, status, attempts }, data: { status: PrintJobStatus.SENT, sentAt: new Date(), attempts: { increment: 1 } } });
+      if (got.count) mine.push(r);
+    }
+    return mine;
   }
 
   /** Old jobs go after 7 days (at most once an hour) */

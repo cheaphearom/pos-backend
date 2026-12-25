@@ -107,6 +107,23 @@ ok(rp.s === 201 && rp.j.status === 'QUEUED' && rp.j.printerId === bar.id, 'Repri
 const list = (await call('GET', `/printers/jobs?storeId=${pp01.id}`, { token: admin })).j;
 ok(list.length >= 4 && !('image' in list[0]), 'job list (no pictures) for the Printers page');
 
+// two counters: a second print app, and each till sends its receipts to its own cashier printer
+const pc2 = await call('POST', '/printers/pair-code', { token: admin, body: { storeId: pp01.id } });
+const pair2 = await call('POST', '/print-agent/pair', { body: { code: pc2.j.code, name: 'COUNTER-2', version: '0.1.0', os: 'windows' } });
+const key2 = pair2.j.key;
+ok(pair2.s === 201 && (await call('GET', `/printers/agents?storeId=${pp01.id}`, { token: admin })).j.length === 2, 'a second print app is connected to the same store');
+const cash2 = await mk({ name: 'PA Cashier 2', host: '192.168.77.13', openDrawer: true });
+const r2 = await call('POST', '/printers/jobs', { token: cashier, body: { storeId: pp01.id, kind: 'RECEIPT', image: PNG, printerId: cash2.id, openDrawer: true } });
+ok(r2.s === 201 && r2.j.jobs.length === 1 && r2.j.jobs[0].printerId === cash2.id && r2.j.jobs[0].openDrawer, 'POS 2 sends its receipt to PA Cashier 2 (its own drawer)');
+const r3 = await call('POST', '/printers/jobs', { token: cashier, body: { storeId: pp01.id, kind: 'RECEIPT', image: PNG } });
+ok(r3.j.jobs[0].printerId === cash2.id, 'a till that chose no printer uses the first receipt printer by name (PA Cashier 2)');
+for (let i = 0; i < 6; i++) await call('POST', '/printers/jobs', { token: cashier, body: { storeId: pp01.id, kind: 'KITCHEN', image: PNG, stationId: 'food' } });
+const both = await Promise.all([call('GET', '/print-agent/jobs?wait=0', { key }), call('GET', '/print-agent/jobs?wait=0', { key: key2 }), call('GET', '/print-agent/jobs?wait=0', { key }), call('GET', '/print-agent/jobs?wait=0', { key: key2 })]);
+const ids = both.flatMap((x) => x.j.map((y) => y.id));
+ok(ids.length === 9 && new Set(ids).size === 9, `two print apps asking at once share the 9 slips, none twice (${ids.length} handed out, ${new Set(ids).size} different)`);
+await call('DELETE', `/printers/agents/${pair2.j.agentId}`, { token: admin });
+await call('DELETE', `/printers/${cash2.id}`, { token: admin });
+
 // unlink: the key stops working
 ok((await call('DELETE', `/printers/agents/${pair.j.agentId}`, { token: mgrSR })).s === 403, 'the SR01 manager cannot unlink a PP01 app');
 ok((await call('DELETE', `/printers/agents/${pair.j.agentId}`, { token: admin })).s === 200, 'admin unlinks the app');
