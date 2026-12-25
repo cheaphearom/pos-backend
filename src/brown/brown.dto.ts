@@ -3,14 +3,14 @@
 import { ArrayMaxSize, IsArray, IsObject, IsUUID, IsUrl, IsOptional, IsString, Matches, MaxLength, ValidateIf } from 'class-validator';
 
 /**
- * Products from a BROWN menu response (list_item_menu_full), pasted from Postman. The prices in it are the prices of
- * one price group: the admin picks which.
+ * Products from a BROWN menu response (list_item_menu_full) or a BROWN items response ({ value: [...] }), pasted or
+ * uploaded from Postman. The prices in it are the prices of one price group: the admin picks which.
  */
 export class BrownMenuSyncDto {
   @IsUUID('all', { message: 'Pick a price group' })
   priceGroupId!: string;
 
-  /** The whole list_item_menu_full response: { code, name, result: { groups: [...] } } */
+  /** The whole list_item_menu_full response ({ code, name, result: { groups: [...] } }) or items response ({ value: [...] }) */
   @IsObject()
   response!: Record<string, unknown>;
 }

@@ -32,6 +32,13 @@ export interface BrownItem {
   modifiers: { group: string; options: { name: string; code: string | null }[] }[];
   /** Paid extras, e.g. Personalize: Extra Caramel Syrup +0.50 (code: BROWN addon_code) */
   addons: { group: string; options: { name: string; price: number; code: string | null }[] }[];
+  /** Items response only: false = blocked in BROWN (the product is made inactive); undefined = not changed */
+  active?: boolean;
+  /** Items response only: the category comes from BROWN's item category (FOOD, DRINK...), so it is used only for new
+   *  products; existing products keep the category they have (set by hand or by the menu sync) */
+  keepCategory?: boolean;
+  /** Items response only: `points` holds the redeem points alone; the earn points set in the portal are kept */
+  redeemOnly?: boolean;
 }
 
 /** Name of the option group that holds the sizes */
@@ -188,6 +195,76 @@ export function parseBrownMenu(response: unknown): BrownItem[] {
   const best = new Map<string, BrownItem & { rank: number }>();
   for (const r of rows) if (!best.has(r.sku) || r.rank < best.get(r.sku)!.rank) best.set(r.sku, r);
   return [...best.values()].map(({ rank: _, ...item }) => item);
+}
+
+/** The BROWN items response: { "@odata.count": 793, "value": [ { number, displayName, unitPrice, itemModifiers, ... } ] } */
+export function isItemsResponse(v: unknown): boolean {
+  const list = (v as any)?.value;
+  return Array.isArray(list) && list.some((x: any) => x && typeof x === 'object' && 'number' in x && 'unitPrice' in x);
+}
+
+/** "Modifier" and "Modify" are the same choice for the cashier */
+const subGroupName = (v: unknown) => {
+  const n = groupName(v);
+  return /^modif(y|ier)s?$/i.test(n) ? 'Modify' : n;
+};
+
+/**
+ * The items of a BROWN items response, one per item number. Each size is its own item (FF-0715-1S is the Small),
+ * so an item has no sizes. unitPrice is the price of the price group picked in the sync; itemPrices (other price
+ * groups) and storeGroup are not used. Each item modifier sub-group ("Modify", "Extra") becomes an option group:
+ * choices with a price are paid extras, the others free choices.
+ */
+export function parseBrownItems(response: unknown): BrownItem[] {
+  const out = new Map<string, BrownItem>();
+  for (const it of (response as any)?.value ?? []) {
+    const sku = clean(it?.number, 51);
+    const price = money(it?.unitPrice);
+    if (!sku || sku.length > 50 || price === null || out.has(sku)) continue;
+    const modifiers = new Map<string, Map<string, string | null>>();
+    const addons = new Map<string, Map<string, { price: number; code: string | null }>>();
+    for (const m of Array.isArray(it?.itemModifiers) ? it.itemModifiers : []) {
+      for (const g of Array.isArray(m?.itemSubModifiers) ? m.itemSubModifiers : []) {
+        const name = subGroupName(g?.description) || subGroupName(String(g?.infocodePrompt ?? '').replace(/^select\s+/i, '')) || 'Options';
+        for (const o of Array.isArray(g?.infocodeSubCodes) ? g.infocodeSubCodes : []) {
+          const opt = clean(o?.description, 60);
+          if (!opt) continue;
+          const code = clean(o?.triggerCode, 40) || null;
+          const p = money(o?.totalAmount) ?? 0;
+          if (p > 0) {
+            const map = addons.get(name) ?? new Map<string, { price: number; code: string | null }>();
+            if (!map.has(opt)) map.set(opt, { price: p, code });
+            addons.set(name, map);
+          } else {
+            const map = modifiers.get(name) ?? new Map<string, string | null>();
+            if (!map.has(opt)) map.set(opt, code);
+            modifiers.set(name, map);
+          }
+        }
+      }
+    }
+    out.set(sku, {
+      sku,
+      name: clean(it?.displayName, 200) || clean(it?.displayName2, 200) || sku,
+      group: null,
+      category: clean(it?.itemCategoryCode, 100) || 'BROWN',
+      imageUrl: null,
+      groupImage: null,
+      categoryIcon: null,
+      categoryActiveIcon: null,
+      points: it?.unitRedeem !== undefined ? [{ size: '', earn: 0, redeem: pts(it.unitRedeem) }] : null,
+      price,
+      // the response lists every item's modifiers: an item with none offers none
+      hasDetail: true,
+      sizes: [],
+      modifiers: [...modifiers].map(([group, map]) => ({ group, options: [...map].map(([n, c]) => ({ name: n, code: c })) })),
+      addons: [...addons].map(([group, map]) => ({ group, options: [...map].map(([n, o]) => ({ name: n, price: o.price, code: o.code })) })),
+      active: it?.blocked !== true,
+      keepCategory: true,
+      redeemOnly: true,
+    });
+  }
+  return [...out.values()];
 }
 
 /** A price the sync sets or changes in the price group */
@@ -351,6 +428,11 @@ export class BrownService {
 
   /** The menu items of a pasted response, or why there are none */
   private items(response: unknown): BrownItem[] {
+    if (isItemsResponse(response)) {
+      const items = parseBrownItems(response);
+      if (!items.length) throw new UnprocessableEntityException('The BROWN items response has no items with a number and a unitPrice.');
+      return items;
+    }
     const items = parseBrownMenu(response);
     if (!items.length) throw new UnprocessableEntityException(`The BROWN menu has no items. ${describeMenu(response)}`);
     return items;
@@ -370,15 +452,15 @@ export class BrownService {
   private async apply(tx: Prisma.TransactionClient, priceGroupId: string, items: BrownItem[], preview: boolean): Promise<BrownMenuSyncResult> {
     const pg = await tx.priceGroup.findUnique({ where: { id: priceGroupId }, select: { id: true, code: true, name: true, kind: true } });
     if (!pg) throw new NotFoundException('Price group not found');
-    const { catId, created: categoriesCreated } = await this.syncCategories(tx, items);
-    const catOf = (i: BrownItem) => catId.get(catKey(i))!;
-
     // Products: same SKU = update name, picture and category; new SKU = create (no stock tracking, no recipe yet)
     const existing = await tx.product.findMany({
       where: { sku: { in: items.map((i) => i.sku) } },
-      select: { id: true, sku: true, name: true, imageUrl: true, categoryId: true },
+      select: { id: true, sku: true, name: true, imageUrl: true, categoryId: true, isActive: true },
     });
     const bySku = new Map(existing.map((p) => [p.sku, p]));
+    // an existing product that keeps its category needs none from BROWN
+    const { catId, created: categoriesCreated } = await this.syncCategories(tx, items.filter((i) => !i.keepCategory || !bySku.has(i.sku)));
+    const catOf = (i: BrownItem) => catId.get(catKey(i))!;
     let updated = 0;
     for (const i of items) {
       const p = bySku.get(i.sku);
@@ -387,7 +469,8 @@ export class BrownService {
         ...(p.name !== i.name && { name: i.name }),
         // a photo uploaded in the portal (kept on this server) is not replaced by BROWN's picture
         ...(i.imageUrl && p.imageUrl !== i.imageUrl && !p.imageUrl?.startsWith('/api/v1/products/') && { imageUrl: i.imageUrl }),
-        ...(p.categoryId !== catOf(i) && { categoryId: catOf(i) }),
+        ...(!i.keepCategory && p.categoryId !== catOf(i) && { categoryId: catOf(i) }),
+        ...(i.active !== undefined && p.isActive !== i.active && { isActive: i.active }),
       };
       if (Object.keys(data).length) {
         await tx.product.update({ where: { id: p.id }, data });
@@ -398,7 +481,7 @@ export class BrownService {
     if (fresh.length) {
       // a new product's normal price is the BROWN price it first comes with
       await tx.product.createMany({
-        data: fresh.map((i) => ({ sku: i.sku, name: i.name, categoryId: catOf(i), sellPrice: i.price, imageUrl: i.imageUrl, trackStock: false, unit: 'pcs' })),
+        data: fresh.map((i) => ({ sku: i.sku, name: i.name, categoryId: catOf(i), sellPrice: i.price, imageUrl: i.imageUrl, trackStock: false, unit: 'pcs', isActive: i.active ?? true })),
         skipDuplicates: true,
       });
     }
@@ -478,6 +561,17 @@ export class BrownService {
     const changed: string[] = [];
     for (const i of known) {
       const pid = prod.get(i.sku)!.id;
+      if (i.redeemOnly) {
+        // only the redeem points come from BROWN: keep each row's earn points (one-size row: size "")
+        const have = rows.filter((r) => r.productId === pid);
+        const redeem = i.points![0]?.redeem ?? 0;
+        const one = have.find((r) => r.size === '');
+        if (have.length > 1 || (one ? one.redeem === redeem : !redeem)) continue;
+        if (one) await tx.productPoints.updateMany({ where: { productId: pid, size: '' }, data: { redeem } });
+        else await tx.productPoints.create({ data: { productId: pid, size: '', earn: 0, redeem } });
+        changed.push(pid);
+        continue;
+      }
       const want = i.points!.map(key).sort().join();
       if ((haveBy.get(pid) ?? []).sort().join() === want) continue;
       await tx.productPoints.deleteMany({ where: { productId: pid } });

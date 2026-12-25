@@ -250,8 +250,21 @@ What a sync does:
   so no store list changes.
 - Categories (group > category with icons) and item points are the same for every price group.
 
+**BROWN items response.** The same dialog also takes BROWN's items response (`{ "@odata.count": 793, "value": [ { number,
+displayName, itemCategoryCode, blocked, unitPrice, unitRedeem, itemModifiers, ... } ] }`), found by its `value` list. It
+is about 10 MB for 800 items, over the API's 2 MB limit, so the admin uploads it as a .json file and the browser sends
+only the fields the sync uses (a few hundred KB):
+
+- one product per item `number` (each size is its own item, e.g. `FF-0715-1S` = Small), named `displayName`;
+- `unitPrice` (rounded to cents) goes into the chosen price group; `itemPrices` (e.g. DP rows) and `storeGroup` are not used;
+- new products go into the `itemCategoryCode` category (FOOD, DRINK); existing products keep their category;
+- `blocked: true` = the product is inactive (and active again when unblocked);
+- each item modifier sub-group (`Modify`, `Extra`) becomes an option group: choices with a `totalAmount` are paid extras
+  (code = `triggerCode`), the others free choices; an item with no modifiers offers none;
+- `unitRedeem` sets the redeem points; earn points set in the portal are kept.
+
 The old Stores > Sync menu (per store, through BROWN's API) and Sync all menus are removed, with the
-`BROWN_MENU_API_URL` setting. Test: `npm run test:brown-menu-sync`.
+`BROWN_MENU_API_URL` setting. Tests: `npm run test:brown-menu-sync`, `npm run test:brown-items-sync`.
 
 ## BROWN store sync (Stores > Sync stores)
 
