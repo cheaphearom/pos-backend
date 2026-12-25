@@ -292,6 +292,10 @@ Super admins (with **integrations**) read BROWN's store list and choose which ou
 - `POST /stores/brown-stores/sync`: the same fields plus `ids` (the ticked `idoutlet`s). The list is fetched again and
   only `new` and `changed` rows are applied.
 - Both also take `response`: the BROWN answer pasted from Postman, for when the POS server cannot reach BROWN.
+- **Upload a file** in the popup: a BROWN outlet export (`.csv`, e.g. `gebes_outlet.csv`, with a header row holding
+  `idoutlet`, `bc_outlet_no`, `name` and optionally `phone`, `address`, `zone_id`, `status`; quoted fields may hold
+  commas and line breaks) or a saved `.json` answer. The browser turns the CSV into the same list and sends it as
+  `response` (only those columns), so the server needs nothing new.
 
 | BROWN field | POS store |
 |---|---|
