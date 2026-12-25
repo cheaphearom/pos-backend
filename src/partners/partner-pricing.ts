@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Chea Phearom. All rights reserved.
 // Proprietary and confidential: see the LICENSE file.
 /**
- * Channel prices: delivery partner orders use DP-P, BROWN App orders use BROWN APP. Both are price groups that are
- * the same in every store (set on the Price groups page). A product without a price there uses the store's walk-in
- * price; their size / add-on rows replace the store's rows of the same option group.
+ * Channel prices: delivery partner orders use DP-P, a price group that is the same in every store (set on the Price
+ * groups page). A product without a price there uses the store's walk-in price; its size / add-on rows replace the
+ * store's rows of the same option group.
  *
- * Price order at the POS and at checkout: DP-P (partner order) or BROWN APP (app order) → the store's price group →
- * ALL-P → normal price.
+ * Price order at the POS and at checkout: DP-P (partner order) → the store's price group → ALL-P → normal price.
+ * BROWN App and online orders: the ordering store's price (its price group → ALL-P → normal price).
  */
 import { Prisma } from '@prisma/client';
 import type { ProductOptionRow } from '../modifiers/product-options';
@@ -15,17 +15,17 @@ type Db = Prisma.TransactionClient | { priceGroup: Prisma.TransactionClient['pri
 
 export interface PartnerSet { price: Prisma.Decimal | null; options: ProductOptionRow[] }
 
-/** The two price groups that are the same in every store */
-export type ChannelKind = 'PARTNER' | 'APP';
+/** The price group that is the same in every store */
+export type ChannelKind = 'PARTNER';
 
-/** The id of the DP-P (PARTNER) or BROWN APP (APP) price group */
+/** The id of the DP-P (PARTNER) price group */
 export async function channelPriceGroupId(db: Pick<Db, 'priceGroup'>, kind: ChannelKind): Promise<string> {
   const g = await db.priceGroup.findFirst({ where: { kind }, select: { id: true } });
-  if (!g) throw new Error(`The ${kind === 'APP' ? 'BROWN APP' : 'DP-P'} price group is missing: run the database migrations`);
+  if (!g) throw new Error('The DP-P price group is missing: run the database migrations');
   return g.id;
 }
 
-/** DP-P or BROWN APP prices, by product (only products with a price or size / add-on rows there) */
+/** DP-P prices, by product (only products with a price or size / add-on rows there) */
 export async function channelPricesFor(db: Db, kind: ChannelKind, productIds: string[]): Promise<Map<string, PartnerSet>> {
   const out = new Map<string, PartnerSet>();
   if (!productIds.length) return out;

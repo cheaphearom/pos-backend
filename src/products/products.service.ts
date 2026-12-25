@@ -138,8 +138,8 @@ export class ProductsService {
   /**
    * Bulk price change for ticked products. Preview (nothing saved) or apply (one transaction).
    * ALL: the normal price and every price group's own price and size prices. GROUP: that price group's prices only
-   * (PARTNER: DP-P). Walk-in price groups are listed when a store using them sells the product; ALL-P, DP-P and
-   * BROWN APP when any store sells it. Drinks with sizes: %, $ and rounding apply to each size; "set" makes the
+   * (PARTNER: DP-P). Walk-in price groups are listed when a store using them sells the product; ALL-P and DP-P
+   * when any store sells it. Drinks with sizes: %, $ and rounding apply to each size; "set" makes the
    * smallest size that price and keeps the differences between sizes.
    */
   async bulkPrice(dto: BulkPriceDto, apply: boolean, meta: PriceMeta = { source: 'BULK' }) {
@@ -172,7 +172,7 @@ export class ProductsService {
       const base: BulkPriceRow = { productId: prod.id, sku: prod.sku, name: prod.name, sized: false, normal: null, groups: [] };
       if (prod.isIngredient) { rows.push({ ...base, skipped: 'Ingredient: no selling price' }); continue; }
       const selling = new Set(prod.inventory.map((i) => i.storeId));
-      // ALL-P, DP-P, BROWN APP: every store that sells it
+      // ALL-P, DP-P: every store that sells it
       const gs = groups.filter((g) => (g.everywhere ? selling.size > 0 : g.stores.some((s) => selling.has(s.id))));
       if (dto.scope === 'GROUP' && !gs.length) { rows.push({ ...base, skipped: 'Not sold in this price group\'s stores' }); continue; }
       if (dto.scope === 'ALL' && !selling.size) { rows.push({ ...base, skipped: 'Not sold in any store' }); continue; }
@@ -319,8 +319,8 @@ export class ProductsService {
     const serverTime = new Date().toISOString();
     const store = await this.prisma.store.findUnique({ where: { id: storeId }, select: { groupId: true } });
     const groupId = store?.groupId ?? null;
-    // delivery partner orders: DP-P; online / BROWN App orders: BROWN APP (each the same in every store)
-    const [dpp, app] = await Promise.all([channelPriceGroupId(this.prisma, 'PARTNER'), channelPriceGroupId(this.prisma, 'APP')]);
+    // delivery partner orders: DP-P (the same in every store); BROWN App orders: the store's price
+    const dpp = await channelPriceGroupId(this.prisma, 'PARTNER');
     const sold: Prisma.ProductWhereInput = { isActive: true, isIngredient: false, inventory: { some: { storeId, isListed: true } } };
     const total = sinceDate ? await this.prisma.product.count({ where: sold }) : undefined;
     const rows = await this.prisma.product.findMany({
@@ -337,9 +337,9 @@ export class ProductsService {
         // loyalty points per size (earn when bought, redeem = pay for it with points)
         points: { select: { size: true, earn: true, redeem: true } },
         productOptions: { where: { storeId }, select: { optionId: true, priceDelta: true, isDefault: true, option: { select: { groupId: true } } } },
-        // delivery partner (DP-P) and app (BROWN APP) prices
-        groupPrices: { where: { priceGroupId: { in: [dpp, app] } }, select: { priceGroupId: true, price: true } },
-        groupOptions: { where: { priceGroupId: { in: [dpp, app] }, option: { group: { type: { not: 'MODIFIER' } } } }, select: { priceGroupId: true, optionId: true, priceDelta: true, isDefault: true, option: { select: { groupId: true } } } },
+        // delivery partner (DP-P) prices
+        groupPrices: { where: { priceGroupId: dpp }, select: { priceGroupId: true, price: true } },
+        groupOptions: { where: { priceGroupId: dpp, option: { group: { type: { not: 'MODIFIER' } } } }, select: { priceGroupId: true, optionId: true, priceDelta: true, isDefault: true, option: { select: { groupId: true } } } },
         // partners that do not sell the product in this store's group
         partnerUnlisted: { where: { groupId: groupId ?? NONE }, select: { partnerId: true } },
       },
@@ -361,8 +361,6 @@ export class ProductsService {
         partnerUnlisted: partnerUnlisted.map((x) => x.partnerId),
         // partner orders: the DP-P price (null = the walk-in price) and its own size / option rows
         partnerPrice: channelSet(dpp, groupPrices, groupOptions),
-        // online / BROWN App orders: the BROWN APP price, the same way
-        appPrice: channelSet(app, groupPrices, groupOptions),
         // this store's own options (sizes with their price, which options the drink offers)
         optionPrices: productOptions.map((o) => ({ optionId: o.optionId, groupId: o.option.groupId, price: o.priceDelta, isDefault: o.isDefault })),
         // ingredients are never sold at the POS, nor products this store does not sell
@@ -454,7 +452,7 @@ function withStorePrice<T extends { sellPrice: Prisma.Decimal; inventory?: { sto
   };
 }
 
-/** A product's price in DP-P or BROWN APP for the POS catalogue: null = none (the walk-in price is used) */
+/** A product's price in DP-P for the POS catalogue: null = none (the walk-in price is used) */
 function channelSet(
   priceGroupId: string,
   prices: { priceGroupId: string; price: Prisma.Decimal }[],

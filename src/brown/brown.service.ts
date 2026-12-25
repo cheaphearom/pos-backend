@@ -474,7 +474,7 @@ export class BrownService {
 
   /**
    * Stores that sell at this price group: a walk-in price group, the stores whose store group selects it; ALL-P, the
-   * stores with no store group or whose group selects none. DP-P and BROWN APP are not a store's own prices: none.
+   * stores with no store group or whose group selects none. DP-P is not a store's own price: none.
    */
   private async storesOf(tx: Prisma.TransactionClient, pg: { id: string; kind: string }) {
     const select = { id: true, code: true, name: true } as const;

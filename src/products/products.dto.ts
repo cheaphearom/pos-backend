@@ -196,7 +196,7 @@ export class BulkPriceDto {
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(500) @IsUUID('all', { each: true })
   productIds: string[];
 
-  /** ALL: normal price + every price group's price and size prices (BROWN APP too). GROUP: one price group's prices
+  /** ALL: normal price + every price group's price and size prices. GROUP: one price group's prices
    *  only (groupId: the price group; a store group id means its price group).
    *  PARTNER: one delivery partner's prices in one store group (starting from the walk-in price where it has none).
    *  (STORE: price changes scheduled before store groups, applied to the store's group.) */

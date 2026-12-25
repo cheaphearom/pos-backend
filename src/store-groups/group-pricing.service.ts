@@ -5,8 +5,8 @@
  *  - STORE price groups (e.g. AIRPORT-P) are selected by store groups; several store groups can select one.
  *  - ALL-P (kind ALL): every store whose store group selects no price group (or with no store group), and the
  *    fallback for a product missing in the selected price group.
- *  - DP-P (kind PARTNER) and BROWN APP (kind APP): delivery partner and BROWN App orders, the same in every store
- *    (see partners/partner-pricing.ts). They are not copied to stores.
+ *  - DP-P (kind PARTNER): delivery partner orders, the same in every store (see partners/partner-pricing.ts). Not
+ *    copied to stores. BROWN App and online orders use the ordering store's walk-in price.
  *
  * A store's walk-in price: its store group's price group → ALL-P → normal price. It is copied into each store's
  * inventory.price_override and product_options rows, which the POS, sales, online ordering and price history read:
@@ -53,20 +53,20 @@ export const SELECTABLE: PriceGroupKind[] = ['STORE', 'ALL'];
 
 /**
  * A store group selects a price group (null: none, its stores use ALL-P). Several store groups can select the same
- * one; DP-P and BROWN APP cannot be selected. Its stores get the new prices.
+ * one; DP-P cannot be selected. Its stores get the new prices.
  */
 export async function assignPriceGroup(tx: Tx, pricing: { syncStoreGroups(tx: Tx, ids: string[]): Promise<void> }, storeGroupId: string, priceGroupId: string | null) {
   if (priceGroupId) {
     const pg = await tx.priceGroup.findUnique({ where: { id: priceGroupId }, select: { name: true, kind: true } });
     if (!pg) throw new BadRequestException('Price group not found');
-    if (!SELECTABLE.includes(pg.kind)) throw new BadRequestException(`${pg.name} is for ${pg.kind === 'APP' ? 'BROWN App' : 'delivery partner'} orders in every store: a store group cannot select it`);
+    if (!SELECTABLE.includes(pg.kind)) throw new BadRequestException(`${pg.name} is for delivery partner orders in every store: a store group cannot select it`);
   }
   const g = await tx.storeGroup.update({ where: { id: storeGroupId }, data: { priceGroupId }, select: { priceGroupId: true } });
   await pricing.syncStoreGroups(tx, [storeGroupId]);
   return g;
 }
 
-/** Every price group (walk-in ones by name, then ALL-P, DP-P, BROWN APP) with the store groups selecting it and one product's rows */
+/** Every price group (walk-in ones by name, then ALL-P, DP-P) with the store groups selecting it and one product's rows */
 export function listPriceGroups(db: Db, productId: string) {
   return db.priceGroup.findMany({
     orderBy: [{ kind: 'asc' }, { name: 'asc' }],
@@ -146,7 +146,7 @@ export class GroupPricingService {
 
   /**
    * Copies prices after price groups changed: the stores whose prices come from them. ALL-P is every store's
-   * fallback, so every store. DP-P and BROWN APP are read at the sale: only the products are bumped for the POS.
+   * fallback, so every store. DP-P is read at the sale: only the products are bumped for the POS.
    */
   async syncPriceGroups(tx: Tx, priceGroupIds: string[], productIds?: string[]) {
     const pgs = await tx.priceGroup.findMany({ where: { id: { in: priceGroupIds } }, select: { id: true, kind: true } });
@@ -160,18 +160,18 @@ export class GroupPricingService {
       const stores = await tx.store.findMany({ where: { group: { priceGroupId: { in: walkIn } } }, select: { id: true } });
       await this.sync(tx, stores.map((s) => s.id), productIds);
     }
-    if (productIds?.length && pgs.some((g) => g.kind === 'PARTNER' || g.kind === 'APP')) {
+    if (productIds?.length && pgs.some((g) => g.kind === 'PARTNER')) {
       await tx.product.updateMany({ where: { id: { in: productIds } }, data: { updatedAt: new Date() } });
     }
   }
 
   /**
    * The price a row of this price group falls back to when it has none: ALL-P's (else normal) for a walk-in price
-   * group, the normal price for ALL-P. DP-P and BROWN APP fall back to each store's walk-in price: null (no single value).
+   * group, the normal price for ALL-P. DP-P falls back to each store's walk-in price: null (no single value).
    */
   async fallbackPrice(db: Db, priceGroupId: string, productId: string, sellPrice: number): Promise<number | null> {
     const pg = await db.priceGroup.findUnique({ where: { id: priceGroupId }, select: { kind: true } });
-    if (!pg || pg.kind === 'PARTNER' || pg.kind === 'APP') return null;
+    if (!pg || pg.kind === 'PARTNER') return null;
     if (pg.kind === 'ALL') return sellPrice;
     const all = await db.groupPrice.findFirst({ where: { productId, priceGroup: { kind: 'ALL' } }, select: { price: true } });
     return all ? Number(all.price) : sellPrice;
