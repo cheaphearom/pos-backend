@@ -342,7 +342,7 @@ export interface BrownMenuSyncResult {
   /** Prices set or changed in the price group; the rest were already the same */
   pricesChanged: number;
   pricesSame: number;
-  /** Stores that use the price group (they sell every synced item), and how many items were newly listed in them */
+  /** Stores whose items the sync lists (ALL-P: every store), and how many items were newly listed in them */
   stores: { code: string; name: string }[];
   addedToStores: number;
   /** Items whose sizes, options or add-ons changed in the price group */
@@ -506,13 +506,13 @@ export class BrownService {
   }
 
   /**
-   * Stores that sell at this price group: a walk-in price group, the stores whose store group selects it; ALL-P, the
-   * stores with no store group or whose group selects none. DP-P is not a store's own price: none.
+   * Stores whose items the sync lists: a walk-in price group, the stores whose store group selects it; ALL-P, every
+   * store (it is each store's price for products missing in its own price group). DP-P is not a store's price: none.
    */
   private async storesOf(tx: Prisma.TransactionClient, pg: { id: string; kind: string }) {
     const select = { id: true, code: true, name: true } as const;
     if (pg.kind === 'STORE') return tx.store.findMany({ where: { group: { priceGroupId: pg.id } }, select, orderBy: { code: 'asc' } });
-    if (pg.kind === 'ALL') return tx.store.findMany({ where: { OR: [{ groupId: null }, { group: { priceGroupId: null } }] }, select, orderBy: { code: 'asc' } });
+    if (pg.kind === 'ALL') return tx.store.findMany({ select, orderBy: { code: 'asc' } });
     return [];
   }
 
@@ -595,8 +595,8 @@ export class BrownService {
       addedToStores = relisted.count + created.count;
     }
 
-    // Not sold in this price group any more: an earlier sync's price and size / add-on rows go, and its stores stop
-    // selling it (other price groups' stores keep it)
+    // Not sold in this price group any more: an earlier sync's price and size / add-on rows go, and the group's stores
+    // stop selling it unless they still have a price for it (their own price group's, or ALL-P's)
     const gone = notSold.length
       ? await tx.product.findMany({
           where: { sku: { in: notSold.map((i) => i.sku) }, OR: [{ groupPrices: { some: { priceGroupId } } }, { groupOptions: { some: { priceGroupId } } }] },
@@ -609,7 +609,19 @@ export class BrownService {
       await tx.groupPrice.deleteMany({ where: { priceGroupId, productId: { in: goneIds } } });
       await tx.groupOption.deleteMany({ where: { priceGroupId, productId: { in: goneIds } } });
       if (stores.length) {
-        unlistedFromStores = (await tx.inventory.updateMany({ where: { storeId: { in: stores.map((s) => s.id) }, productId: { in: goneIds }, isListed: true }, data: { isListed: false } })).count;
+        const allp = await tx.priceGroup.findFirst({ where: { kind: 'ALL' }, select: { id: true } });
+        const priced = await tx.groupPrice.findMany({ where: { productId: { in: goneIds } }, select: { priceGroupId: true, productId: true } });
+        const has = new Set(priced.map((g) => `${g.priceGroupId}:${g.productId}`));
+        const own = await tx.store.findMany({ where: { id: { in: stores.map((s) => s.id) } }, select: { id: true, group: { select: { priceGroupId: true } } } });
+        const byPg = new Map<string | null, string[]>();
+        for (const st of own) {
+          const k = st.group?.priceGroupId ?? null;
+          byPg.set(k, [...(byPg.get(k) ?? []), st.id]);
+        }
+        for (const [ownPg, storeIds] of byPg) {
+          const drop = goneIds.filter((pid) => !(ownPg && has.has(`${ownPg}:${pid}`)) && !(allp && has.has(`${allp.id}:${pid}`)));
+          if (drop.length) unlistedFromStores += (await tx.inventory.updateMany({ where: { storeId: { in: storeIds }, productId: { in: drop }, isListed: true }, data: { isListed: false } })).count;
+        }
       }
       // cashier screens download them again
       await tx.product.updateMany({ where: { id: { in: goneIds } }, data: { updatedAt: new Date() } });

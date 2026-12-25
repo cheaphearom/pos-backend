@@ -24,6 +24,7 @@ const list = (r) => r.data ?? r;
 const pgs = list((await call('GET', '/price-groups', { token: admin })).j);
 const all = pgs.find((g) => g.kind === 'ALL');
 const dp = pgs.find((g) => g.kind === 'PARTNER');
+const walk = pgs.find((g) => g.kind === 'STORE' && g.code === 'CITY') ?? pgs.find((g) => g.kind === 'STORE');
 const A = `E2E-FF-${run}-1S`, B = `E2E-FB-${run}-1S`;
 
 const sub = (description, codes) => ({ description, infocodePrompt: 'Select FOOD', infocodeSubCodes: codes.map((c) => ({ triggerFunction: 'Item', triggerCode: '', totalAmount: 0, ...c })) });
@@ -66,7 +67,15 @@ ok(!(await findP(C)), 'no product is made for the item with no itemPrices');
 const r1 = await rows(pA.id);
 ok(near(priceIn(r1, all.id), 5.3), `price saved in ${all.code} (${priceIn(r1, all.id)})`);
 ok(!dp || priceIn(r1, dp.id) === null, 'DP-P gets no price from itemPrices');
-const st = list((await call('GET', '/stores?limit=500', { token: admin })).j).find((x) => s1.j.stores.some((y) => y.code === x.code));
+// ALL-P is every store's fallback price: syncing it lists the items in every store, also stores whose group has its own price group
+const allStores = list((await call('GET', '/stores?limit=500', { token: admin })).j);
+const walkStores = walk ? (await call('POST', '/products/brown-sync/preview', { token: admin, body: { priceGroupId: walk.id, response: items() } })).j.stores ?? [] : [];
+const st = allStores.find((x) => s1.j.stores.some((y) => y.code === x.code) && !walkStores.some((y) => y.code === x.code));
+const ws = allStores.find((x) => walkStores.some((y) => y.code === x.code));
+const everyStore = list((await call('GET', '/stores?limit=500&includeInactive=true', { token: admin })).j);
+ok(s1.j.stores.length === everyStore.length, `syncing ${all.code} lists the items in every store, closed ones too (${s1.j.stores.length}/${everyStore.length})`);
+const catW = ws ? (await call('GET', `/products/catalog?storeId=${ws.id}`, { token: admin })).j.products ?? [] : [];
+ok(!ws || catW.some((x) => x.sku === A), `${ws?.code} (store group price ${walk?.code}, no ${walk?.code} price for A) sells A at the ${all.code} price`);
 const cat = st ? (await call('GET', `/products/catalog?storeId=${st.id}`, { token: admin })).j : {};
 const cA = (cat.products ?? []).find((p) => p.sku === A);
 const mg = list((await call('GET', '/modifiers', { token: admin })).j);
@@ -101,9 +110,19 @@ ok(s5.s === 201 && s5.j.notSold === 2 && s5.j.removed.some((x) => x.sku === A) &
 ok(priceIn(await rows(pA.id), all.id) === null, `A has no ${all.code} price any more`);
 const cat5 = st ? (await call('GET', `/products/catalog?storeId=${st.id}`, { token: admin })).j.products ?? [] : [];
 ok(!cat5.some((x) => x.sku === A), `${st?.code} no longer sells A`);
+ok(!ws || !((await call('GET', `/products/catalog?storeId=${ws.id}`, { token: admin })).j.products ?? []).some((x) => x.sku === A), `${ws?.code} stops selling A too: no ${walk?.code} price for it`);
 // back in the group: priced and listed again
 const s6 = await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: all.id, response: items({ price: 5.4 }) } });
 ok(s6.s === 201 && near(priceIn(await rows(pA.id), all.id), 5.4) && s6.j.addedToStores >= 1, `A back in ${all.code} at 5.40 and listed again (${s6.j.addedToStores})`);
+// A store whose own price group still prices an item keeps it when ALL-P drops it
+if (walk && ws && st) {
+  await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: walk.id, response: items({ price: 6 }) } });
+  const s7 = await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: all.id, response: items({ aSold: false }) } });
+  const catWs = (await call('GET', `/products/catalog?storeId=${ws.id}`, { token: admin })).j.products ?? [];
+  const catSt = (await call('GET', `/products/catalog?storeId=${st.id}`, { token: admin })).j.products ?? [];
+  ok(s7.s === 201 && near(catWs.find((x) => x.sku === A)?.price, 6) && !catSt.some((x) => x.sku === A), `${all.code} drops A: ${ws.code} keeps it at its ${walk.code} price 6.00, ${st.code} stops selling it`);
+  await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: walk.id, response: items({ aSold: false }) } });
+}
 
 // clean up
 for (const sku of [A, B, C]) { const p = await findP(sku); if (p) await call('PATCH', `/products/${p.id}`, { token: admin, body: { isActive: false } }); }
