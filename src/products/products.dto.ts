@@ -39,6 +39,10 @@ export class CreateProductDto {
   @IsOptional() @IsString() @MaxLength(30)
   sizeName?: string | null;
 
+  /** Kitchen station that makes it, by name (e.g. Hot Drink); overrides its category's station. null = by category */
+  @IsOptional() @IsString() @MaxLength(40)
+  kitchenStation?: string | null;
+
   @IsOptional() @IsString()
   description?: string;
 
@@ -190,6 +194,16 @@ export class PriceChangeDto {
 
   @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(-100000) @Max(100000)
   value: number;
+}
+
+/** Set (or clear) the kitchen station of many products at once */
+export class BulkKitchenStationDto {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(5000) @IsUUID('all', { each: true })
+  productIds: string[];
+
+  /** Station name, e.g. Hot Drink; null or empty = back to the category's station */
+  @IsOptional() @IsString() @MaxLength(40)
+  station?: string | null;
 }
 
 export class BulkPriceDto {

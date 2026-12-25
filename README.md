@@ -376,6 +376,14 @@ Each store is in one zone or none.
   be limited to some of the store's **kitchen stations** (`stationIds`); none = every kitchen ticket. Only a receipt
   printer can **open the cash drawer** after a cash sale.
 - A store's printers must have different names and different IP + port; the same IP may be used in another store.
+- **Two counters:** a store may have several receipt printers (e.g. Cashier 1 and Cashier 2, each with its cash drawer).
+  Each till picks its own on the POS (**Printer** button, kept on that computer): its receipts, cashier copies and
+  drawer go there (`printerId` on the print job). A till that chose none uses the first receipt printer by name.
+- **Kitchen stations:** kitchen and drink tickets split by the store's kitchen stations (Stores → Kitchen stations).
+  An item goes to the station named in its product's **Kitchen station** (`products.kitchen_station`, e.g. Hot Drink /
+  Cold Drink), else to the station with its category. A station may have no categories. Set it on the product form,
+  or for many products at once: Products → tick → **Kitchen station** (`PUT /products/kitchen-station`
+  `{ productIds, station }`, empty = by category again). BROWN syncs do not change it.
 - `GET /printers?storeId=` for everyone with access to the store (the till needs the list); `POST`, `PATCH /printers/:id`
   and `DELETE /printers/:id` for store managers (their stores), admins and super admins. Changes are in the audit log.
 - The browser cannot open a printer's IP, so these printers are used by the store's print app, **LOK Print**. Until it
@@ -394,9 +402,11 @@ printers (raw ESC/POS on port 9100): it cuts the paper and opens the cash drawer
   long-polls `GET /print-agent/jobs` and reports `POST /print-agent/jobs/:id/result`; a failed slip is tried 3 times,
   5 seconds apart, then marked FAILED. Jobs are kept 7 days (`print_jobs`). `POST /printers/jobs/:id/reprint` prints
   one again.
+- **Several apps per store:** connect one on each counter PC (Printers → **Connect another**). Each job is handed to
+  one app only (claimed row by row), so a slip never prints twice; if one PC is off, the other prints everything.
 - **Status:** the app checks each printer every 30 s (`POST /print-agent/status`); the page shows the app online
   (seen in the last 90 s) and each printer reachable or the error.
-- Tests: `npm run test:print-app` (API), `cd lok-print && go test ./... && node test/e2e.mjs` (app against fake printers).
+- Tests: `npm run test:print-app` (API, two apps included), `node test/kitchen-station.mjs` (station per product), `cd lok-print && go test ./... && node test/e2e.mjs` (app against fake printers).
 
 ## Generate users (one click)
 
