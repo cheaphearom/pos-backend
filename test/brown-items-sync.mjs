@@ -85,5 +85,28 @@ ok(s3.s === 201 && (await findP(A)).isActive === false && s3.j.pointsUpdated ===
 
 // clean up
 for (const sku of [A, B]) { const p = await findP(sku); if (p) await call('PATCH', `/products/${p.id}`, { token: admin, body: { isActive: false } }); }
+// 4. sizes of one drink: base code, tile name and size; one-size items too
+const base = `E2E-FD-${run}`;
+const sized = { value: [
+  { number: `${base}-1S`, displayName: `E2E Frappe ${run}-Small`, itemCategoryCode: 'DRINK', unitPrice: 3.35, unitRedeem: 45, lastModifiedDateTime: '2026-01-01T00:00:00Z', itemModifiers: [] },
+  { number: `${base}-2S`, displayName: `E2E Frappe ${run}-Meduim`, itemCategoryCode: 'DRINK', unitPrice: 4.15, unitRedeem: 56, lastModifiedDateTime: '2026-01-01T00:00:00Z', itemModifiers: [] },
+  { number: `${base}-3S`, displayName: `E2E Frappe ${run}-Large`, itemCategoryCode: 'DRINK', unitPrice: 4.75, unitRedeem: 65, lastModifiedDateTime: '2026-01-01T00:00:00Z', itemModifiers: [] },
+] };
+const s4 = await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: all.id, response: sized } });
+ok(s4.s === 201 && s4.j.productsCreated === 3, `sizes: 3 new products (${s4.j.message ?? s4.j.productsCreated})`);
+const sz = await Promise.all(['1S', '2S', '3S'].map((x) => findP(`${base}-${x}`)));
+ok(sz.every((p) => p?.baseCode === base && p?.baseName === `E2E Frappe ${run}`), `the 3 sizes share base code ${base} and tile name (${sz.map((p) => p?.baseName).join(' / ')})`);
+ok(sz.map((p) => p?.sizeName).join(',') === 'Small,Medium,Large', `sizes are Small, Medium, Large (${sz.map((p) => p?.sizeName)})`);
+ok(pA.baseCode === `E2E-FF-${run}` && pA.sizeName === 'Small', `a one-size item gets its base code and size too (${pA.baseCode} ${pA.sizeName})`);
+const cat4 = st ? (await call('GET', `/products/catalog?storeId=${st.id}`, { token: admin })).j : {};
+const c4 = (cat4.products ?? []).filter((p) => p.baseCode === base);
+ok(c4.length === 3 && c4.every((p) => p.baseName && p.sizeName), `the till catalog carries base code, tile name and size (${c4.length})`);
+// the portal can change the size fields; a later sync puts BROWN's back
+const ed = await call('PATCH', `/products/${sz[0].id}`, { token: admin, body: { baseName: 'Hand named', sizeName: 'Kid' } });
+ok(ed.s === 200 && ed.j.baseName === 'Hand named' && ed.j.sizeName === 'Kid', 'the size fields can be edited in the portal');
+await call('POST', '/products/brown-sync', { token: admin, body: { priceGroupId: all.id, response: sized } });
+const back = await findP(`${base}-1S`);
+ok(back.baseName === `E2E Frappe ${run}` && back.sizeName === 'Small', 'the next sync puts BROWN\'s size back');
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

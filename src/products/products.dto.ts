@@ -27,6 +27,18 @@ export class CreateProductDto {
   @IsString() @MaxLength(200)
   name: string;
 
+  /** Sizes of one drink share a base code (e.g. FD-0836): the till shows them as one tile with a size picker. null = none */
+  @IsOptional() @IsString() @MaxLength(50)
+  baseCode?: string | null;
+
+  /** The tile's name for the sizes of the base code, e.g. "Pidor Coffee Frappe" */
+  @IsOptional() @IsString() @MaxLength(200)
+  baseName?: string | null;
+
+  /** This product's size, e.g. Small / Medium / Large */
+  @IsOptional() @IsString() @MaxLength(30)
+  sizeName?: string | null;
+
   @IsOptional() @IsString()
   description?: string;
 
