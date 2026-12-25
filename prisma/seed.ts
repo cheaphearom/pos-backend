@@ -50,7 +50,7 @@ async function main() {
   // Prices are set per store group. Siem Reap is a tourist area: its group sells slightly higher.
   const tourist = await prisma.storeGroup.upsert({ where: { name: 'Tourist area' }, update: {}, create: { code: 'TOUR', name: 'Tourist area', note: 'Siem Reap: prices about 10% higher' } });
   const city = await prisma.storeGroup.upsert({ where: { name: 'City stores' }, update: {}, create: { code: 'CITY', name: 'City stores', note: 'Phnom Penh: normal prices' } });
-  // Each store group sells at its own price group; BROWN APP prices every BROWN App order (made by the migration)
+  // Each store group sells at its own price group; BROWN App orders use the ordering store's price
   const touristPg = await prisma.priceGroup.upsert({ where: { code: 'TOUR' }, update: {}, create: { code: 'TOUR', name: 'Tourist area' } });
   const cityPg = await prisma.priceGroup.upsert({ where: { code: 'CITY' }, update: {}, create: { code: 'CITY', name: 'City stores' } });
   await prisma.storeGroup.update({ where: { id: tourist.id }, data: { priceGroupId: touristPg.id } });
