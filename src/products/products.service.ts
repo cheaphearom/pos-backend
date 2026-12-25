@@ -308,7 +308,8 @@ export class ProductsService {
   /**
    * Compact list of every active product this store sells, with its price and stock, for the POS
    * to keep offline. With `since`, only products whose data changed after that time
-   * (including deactivated or no longer sold ones, so the POS can remove them).
+   * (including deactivated or no longer sold ones, so the POS can remove them), plus `total`: how many products the
+   * store sells now. A deleted product is never sent again, so a till holding more than `total` downloads everything.
    */
   async catalog(p: Principal, storeId: string, since?: string) {
     assertStoreAccess(p, storeId);
@@ -319,10 +320,12 @@ export class ProductsService {
     const groupId = store?.groupId ?? null;
     // delivery partner orders: DP-P; online / BROWN App orders: BROWN APP (each the same in every store)
     const [dpp, app] = await Promise.all([channelPriceGroupId(this.prisma, 'PARTNER'), channelPriceGroupId(this.prisma, 'APP')]);
+    const sold: Prisma.ProductWhereInput = { isActive: true, isIngredient: false, inventory: { some: { storeId, isListed: true } } };
+    const total = sinceDate ? await this.prisma.product.count({ where: sold }) : undefined;
     const rows = await this.prisma.product.findMany({
       where: sinceDate
         ? { OR: [{ updatedAt: { gt: sinceDate } }, { inventory: { some: { storeId, updatedAt: { gt: sinceDate } } } }] }
-        : { isActive: true, isIngredient: false, inventory: { some: { storeId, isListed: true } } },
+        : sold,
       select: {
         id: true, sku: true, barcode: true, name: true, nameKm: true, unit: true, sellPrice: true, taxable: true,
         trackStock: true, isActive: true, categoryId: true, imageUrl: true, isIngredient: true,
@@ -347,6 +350,7 @@ export class ProductsService {
     return {
       serverTime,
       full: !sinceDate,
+      ...(total !== undefined && { total }),
       partners: partners.map((x) => ({ ...x, available: mine.has(x.id) })),
       products: rows.map(({ inventory, sellPrice, modifierGroups, isIngredient, productOptions, groupPrices, groupOptions, partnerUnlisted, ...r }) => ({
         ...r,
