@@ -88,6 +88,10 @@ export class CreateStoreDto {
   @IsOptional() @IsBoolean()
   printKitchenOnPay?: boolean;
 
+  /** Kitchen / bar tickets: one slip per item (each cup), numbered across the order (1/3, 2/3, 3/3) */
+  @IsOptional() @IsBoolean()
+  kitchenPerItem?: boolean;
+
   /** Kitchen tickets per station, by category. Empty = one kitchen ticket with every item. */
   @IsOptional() @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => KitchenStationDto)
   kitchenStations?: KitchenStationDto[];

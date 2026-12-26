@@ -109,6 +109,8 @@ model Store {
   printKitchen      Boolean @default(false) @map("print_kitchen")
   /// Kitchen / bar tickets print when the cashier presses Pay (before payment), not after the sale
   printKitchenOnPay Boolean @default(false) @map("print_kitchen_on_pay")
+  /// Kitchen / bar tickets: one slip per item (each cup), numbered across the order (1/3, 2/3, 3/3)
+  kitchenPerItem    Boolean @default(false) @map("kitchen_per_item")
   /// Kitchen tickets per station: [{ id, name, categoryIds }] (a category covers its sub-categories). Empty = one ticket.
   kitchenStations   Json    @default("[]") @map("kitchen_stations")
 
