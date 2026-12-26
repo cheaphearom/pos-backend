@@ -384,6 +384,9 @@ Each store is in one zone or none.
   Cold Drink), else to the station with its category. A station may have no categories. Set it on the product form,
   or for many products at once: Products → tick → **Kitchen station** (`PUT /products/kitchen-station`
   `{ productIds, station }`, empty = by category again). BROWN syncs do not change it.
+- **One slip per item** (Stores → *One slip per item*, `stores.kitchen_per_item`): each item (each cup; 2 x Iced Latte =
+  2 slips) prints on its own slip at its station's printer, numbered across the order, e.g. Cold Drink prints 1/3 and
+  2/3, Hot Drink prints 3/3, so staff know how many items the order has. Items in no station are not printed or counted.
 - `GET /printers?storeId=` for everyone with access to the store (the till needs the list); `POST`, `PATCH /printers/:id`
   and `DELETE /printers/:id` for store managers (their stores), admins and super admins. Changes are in the audit log.
 - The browser cannot open a printer's IP, so these printers are used by the store's print app, **LOK Print**. Until it
