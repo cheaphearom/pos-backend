@@ -655,10 +655,10 @@ cart answers with `ordered: true` and another cart gets `409`.
 
 Body: `outletId` (or `storeCode`), `serviceType`, `items` (as in the order below) and optionally `customer`:
 `memberId` and/or `phone` (finds the member) and `type`, a member type code such as `STAFF`, `GSTAFF`, `ISI` or `GISI`
-(member-type promotions; it wins over the member's own type), and `cardNumber`, the member's **BROWN Card** (POS
-wallet card). Optional: `couponCode` (a POS coupon), `idempotencyKey`, items with `payWithPoints: true` (paid with the
+(member-type promotions; it wins over the member's own type), and `cardNumber`, the member's **BROWN Card** number
+(finds the member). Optional: `couponCode` (a POS coupon), `idempotencyKey`, items with `payWithPoints: true` (paid with the
 item's points; needs a member) and `extra` (`paymentOption`, `tableNumber`, `address`, `addressType`, `lat`, `lng`,
-`zoneId`, `source`). With `paymentOption: "BROWN Card"` the order is paid from the member's wallet card.
+`zoneId`, `source`). `paymentOption: "BROWN Card"` is BROWN's own wallet: BROWN takes the money, the POS checks no card or balance and records the order as paid in the app.
 
 ```json
 {
@@ -686,7 +686,7 @@ item's points; needs a member) and `extra` (`paymentOption`, `tableNumber`, `add
   `balance`, `balanceAfter`). **`amountDue`** = `total` − `pointsValue` is what the customer pays (= `total` without
   points).
 - `422` for the same reasons as an order (unknown outlet, item or size), and for: items paid with points but no member,
-  too few points, a BROWN Card that is unknown, not active or short of money. Charge the customer `amountDue`, then send
+  too few points, Charge the customer `amountDue`, then send
   the order with this `orderNo`.
 
 **BROWN's own checkout body.** `/brown/quote` also takes the body BROWN's app already builds (recognised by `foods`).
@@ -701,9 +701,9 @@ BROWN's sign-in fields (`dev_kid`, `username`, `user_access_token`, `data_enc`) 
 | `foods[].modifycode`, `addon` | option codes or names (strings, or objects with `modifier_code` / `addon_code` / `name`) |
 | `foods[].isfree` | `true` = this line is paid with the item's points |
 | `customer_type` | member type code, e.g. `STAFF`, `ISI` |
-| `card_number` | the member's BROWN Card (POS wallet card): finds the member, their points and balance |
+| `card_number` | the member's BROWN Card number: finds the member and their points (no balance check) |
 | `coupon_n` | POS coupon code |
-| `payment_option` | `BROWN Card` pays from the wallet card; anything else (e.g. `ABA Pay`) is kept as the payment name |
+| `payment_option` | kept as the payment name (e.g. `ABA Pay`, `BROWN Card`); BROWN Card is BROWN's own wallet, so the POS checks no balance |
 | `idempotency_key` | see above |
 | `table_number`, `address`, `address_type`, `ilat`, `ilong`, `zone_id`, `source` | kept on the checkout; table and address go on the ticket |
 
@@ -747,8 +747,8 @@ Send after payment, with the checkout's `orderNo` and `total`. The store, servic
   `modifier_code`, e.g. `1 MODIFIER 3`, saved by the menu sync; any letter case). `"Group: Option"` picks one group.
   An option the POS does not know is kept as a note on the line and listed in `warnings`. A one-size item ignores `size`.
 - `total`: what the customer paid. It must equal the checkout `amountDue` (the checkout `total` when no points are
-  used). The checkout's coupon, points and BROWN Card are used; with a BROWN Card the sale is paid from the wallet card
-  (no PIN) and the answer has `paidBy: "BROWN Card"` and `pointsUsed`.
+  used). The checkout's coupon, points and BROWN Card are used; with a BROWN Card the sale is recorded as paid in the app
+  (e-wallet, the POS wallet card is not charged) and the answer has `paidBy: "BROWN Card"` and `pointsUsed`.
 - Refused, and nothing is made: **`404`** no checkout with this `orderNo` (call `/brown/quote` first), **`410`** the
   checkout expired (call `/brown/quote` again), **`409`** the total, store, service type or items are not the checkout's
   (the message says which; the checkout can still be ordered correctly).

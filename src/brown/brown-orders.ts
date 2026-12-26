@@ -369,7 +369,7 @@ export class BrownOrdersService {
     const card = cardNumber
       ? await this.prisma.walletCard.findUnique({ where: { cardNumber }, select: { cardNumber: true, status: true, balance: true, customerId: true } })
       : null;
-    if (cardNumber && !card) warnings.push(`BROWN Card ${maskCard(cardNumber)} is not a POS wallet card`);
+    if (cardNumber && !card) warnings.push(`BROWN Card ${maskCard(cardNumber)} is not linked to a POS member: the member is found by member id or phone`);
     const member =
       (card?.customerId ? await this.prisma.customer.findUnique({ where: { id: card.customerId }, select: sel }) : null) ??
       (memberId ? await this.prisma.customer.findUnique({ where: { brownMemberId: memberId }, select: sel }) : null) ??
@@ -423,14 +423,9 @@ export class BrownOrdersService {
     const plan = await this.pointsFor(q, items, who.member);
     const amountDue = money2(plan.amountDue);
 
-    // BROWN Card: the member's POS wallet card pays; refused now if it cannot
+    // BROWN Card is BROWN's own wallet: BROWN takes the money, so the POS checks no card or balance
     const payOption = dto.extra?.paymentOption?.trim() || null;
     const byCard = paysByCard(payOption);
-    if (byCard) {
-      if (!who.card) throw new UnprocessableEntityException('Payment option BROWN Card needs the card number (card_number) of a POS wallet card');
-      if (who.card.status !== 'ACTIVE') throw new UnprocessableEntityException(`BROWN Card ${maskCard(who.card.cardNumber)} is ${who.card.status}`);
-      if (Number(who.card.balance) < amountDue) throw new UnprocessableEntityException(`BROWN Card balance ${money2(who.card.balance).toFixed(2)} is less than ${amountDue.toFixed(2)}`);
-    }
 
     const promoIds = [...new Set(q.lines.map((l) => l.promotion?.id).filter((x): x is string => !!x))];
     const promos = promoIds.length
@@ -491,7 +486,6 @@ export class BrownOrdersService {
       memberPoints: who.member ? who.member.points : null,
       payment: payOption ? {
         option: payOption, byCard,
-        ...(byCard && who.card && { card: maskCard(who.card.cardNumber), balance: money2(who.card.balance), balanceAfter: money2(Number(who.card.balance) - amountDue) }),
       } : null,
       warnings,
     };
@@ -618,7 +612,6 @@ export class BrownOrdersService {
 
     const payOption = ckExtra.paymentOption?.trim() || dto.paymentMethod?.trim() || null;
     const byCard = paysByCard(payOption);
-    if (byCard && !card) throw new UnprocessableEntityException('Payment option BROWN Card needs the card number of a POS wallet card');
 
     const note = [
       `BROWN App #${orderNo}`, customer?.name?.trim(), phone, dto.pickupTime ? `pickup ${dto.pickupTime}` : '',
@@ -638,10 +631,10 @@ export class BrownOrdersService {
         customerId: member?.id,
         items,
         ...(couponCode && { couponCode }),
-        // BROWN Card: the wallet card pays (BROWN signed the customer in, so no PIN); otherwise paid in the app
-        payments: posDue > 0 ? [byCard ? { method: 'WALLET', amount: posDue, reference: card!.cardNumber } : { method: 'E_WALLET', amount: posDue, reference }] : [],
+        // Paid in the BROWN App (ABA Pay, KHQR, BROWN Card = BROWN's own wallet ...): recorded as an e-wallet payment
+        payments: posDue > 0 ? [{ method: 'E_WALLET', amount: posDue, reference }] : [],
         note,
-      } as any, { appOrder: true, brown: true, memberTypeId: typeId, walletVerified: true });
+      } as any, { appOrder: true, brown: true, memberTypeId: typeId });
     } catch (e) {
       if (e instanceof ForbiddenException) throw e;
       const msg = (e as Error).message;
