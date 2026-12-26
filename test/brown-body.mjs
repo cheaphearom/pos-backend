@@ -2,7 +2,7 @@
 // Proprietary and confidential: see the LICENSE file.
 // API test: BROWN's own checkout body on POST /brown/quote (foods, store_id, sizecode, isfree, coupon_n,
 // customer_type, card_number, payment_option, idempotency_key, service...) and the order that follows:
-// items paid with points, a POS coupon, the BROWN Card (POS wallet card) paying, and idempotency.
+// items paid with points, a POS coupon, payment option BROWN Card (BROWN's own wallet: the POS checks no card), and idempotency.
 // Needs the API on :3000 with seed data (PP01 café, drink CF-001 with sizes, water SKU-0001).
 // Gives PP01 a test BROWN outlet id and CF-001 test points, and puts both back; the key, card and coupon stay inactive.
 const API = process.env.API_URL ?? 'http://localhost:3000/api/v1';
@@ -104,14 +104,14 @@ ok(q4.j.member === true && q4.j.memberPoints >= 100, 'card_number finds the memb
 ok(q4.j.pointsUsed === 40 && q4.j.lines?.[0]?.payWithPoints === true && q4.j.discounts?.some((d) => d.type === 'points' && d.points === 40), 'the isfree cup costs 40 points and is listed in discounts');
 ok(q4.j.discounts?.some((d) => d.type === 'coupon' && d.amount > 0), 'coupon_n is applied and listed in discounts');
 ok(Math.abs(q4.j.amountDue - (q4.j.total - q4.j.pointsValue)) < 0.005 && q4.j.amountDue < q4.j.total, `amountDue ${q4.j.amountDue} = total ${q4.j.total} − points ${q4.j.pointsValue}`);
-ok(q4.j.payment?.byCard === true && /^\*{4}\d{4}$/.test(q4.j.payment.card) && q4.j.payment.balance === 20, 'BROWN Card: balance shown, card number masked');
+ok(q4.j.payment?.byCard === true && q4.j.payment.balance === undefined && q4.j.payment.card === undefined, 'BROWN Card: no POS wallet balance checked or shown');
 
 const o4 = await call('POST', '/brown/orders', { key: key.key, body: { orderNo: q4.j.orderNo, total: q4.j.amountDue } });
 ok(o4.s === 200 && o4.j.pointsUsed === 40 && o4.j.paidBy === 'BROWN Card', `order ${q4.j.orderNo}: 40 points used, paid by BROWN Card (${o4.s} ${JSON.stringify(o4.j.message ?? '').slice(0, 160)})`);
 const sale = (await call('GET', `/sales/${o4.j.saleId}`, { token: admin })).j;
-ok(sale.payments?.some((p) => p.method === 'WALLET' && Math.abs(Number(p.amount) - q4.j.amountDue) < 0.005), 'the sale is paid from the wallet card, no PIN needed');
+ok(sale.payments?.some((p) => p.method === 'E_WALLET' && /BROWN Card/.test(p.reference ?? '') && Math.abs(Number(p.amount) - q4.j.amountDue) < 0.005), 'the sale is recorded as paid in the app (e-wallet, BROWN Card)');
 const cardAfter = (await call('GET', `/wallet/cards/lookup?code=${gen.cardNumber}`, { token: cashier })).j;
-ok(Math.abs(Number(cardAfter.balance) - (20 - q4.j.amountDue)) < 0.005, `card balance 20 → ${cardAfter.balance}`);
+ok(Math.abs(Number(cardAfter.balance) - 20) < 0.005, `the POS wallet card is not charged (balance ${cardAfter.balance})`);
 const memberAfter = (await call('GET', `/customers/${memberId}`, { token: admin })).j;
 ok(memberAfter.points < q4.j.memberPoints, `member points ${q4.j.memberPoints} → ${memberAfter.points} (40 spent, some earned)`);
 ok(/BROWN App #/.test(sale.note ?? ''), 'sale note has the BROWN order number');
@@ -122,9 +122,11 @@ ok(replay.s === 200 && replay.j.orderNo === q4.j.orderNo && replay.j.ordered ===
 const reuse = await call('POST', '/brown/quote', { key: key.key, body: { ...b4, foods: [b4.foods[1]] } });
 ok(reuse.s === 409, 'same key with another cart after ordering: 409');
 
-// BROWN Card without enough money: refused at checkout
+// BROWN Card is BROWN's wallet: more than the POS card holds, or a card the POS does not know, is still priced
 const big = await call('POST', '/brown/quote', { key: key.key, body: body({ card_number: gen.cardNumber, payment_option: 'BROWN Card', foods: [{ foodcode: 'CF-001', sizecode: '3', qty: '20' }] }) });
-ok(big.s === 422 && /balance/i.test(big.j.message), 'BROWN Card balance too low: 422 at checkout');
+ok(big.s === 200 && big.j.amountDue > 20, `BROWN Card for more than the POS card balance: priced (${big.s} ${JSON.stringify(big.j.message ?? '').slice(0, 120)})`);
+const unknown = await call('POST', '/brown/quote', { key: key.key, body: body({ card_number: '9999000011112222', payment_option: 'BROWN Card', foods: [{ foodcode: 'CF-001', sizecode: '3', qty: '1' }] }) });
+ok(unknown.s === 200 && unknown.j.payment?.byCard === true, `BROWN Card the POS does not know: priced (${unknown.s} ${JSON.stringify(unknown.j.message ?? '').slice(0, 120)})`);
 
 // the POS body still works
 const posBody = await call('POST', '/brown/quote', { key: key.key, body: { outletId: outlet, serviceType: 'pickup', items: [{ sku: 'CF-001', quantity: 1, size: 'M' }] } });
