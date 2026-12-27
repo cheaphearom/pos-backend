@@ -16,6 +16,7 @@ import { MovementResult, StockService } from '../inventory/stock.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { tillCode } from '../tills/tills.module';
 import { WebhooksService } from '../webhooks/webhooks.service';
+import { brownStatusEvent } from '../brown/brown-orders';
 import { priceSale, PricingError } from './pricing';
 import { applyPromotions, promosFor, promosForMember } from '../promotions/engine';
 import { memberTypeId } from '../customer-types/customer-types.module';
@@ -673,6 +674,9 @@ export class SalesService {
     logEvent('info', 'sale_refunded', opts.voidReason ? 'Sale voided' : 'Sale refunded', {
       storeId: sale?.storeId, amount: result.amount, method: result.method, voided: !!opts.voidReason, durationMs: Date.now() - start,
     });
+    // BROWN App orders: tell BROWN the sale was voided (cancelled) or refunded, like kitchen moves do
+    const ev = await brownStatusEvent(this.prisma, saleId).catch(() => null);
+    if (ev) await this.webhooks.emit('order.status', ev).catch(() => undefined);
     return result;
   }
 
@@ -828,6 +832,10 @@ export class SalesService {
           where: { id: saleId },
           data: { status: opts.voidReason ? 'VOIDED' : fullyRefunded ? 'REFUNDED' : 'PARTIALLY_REFUNDED', refundedTotal: { increment: amount } },
         });
+        // A voided order is not made: take it off the barista / kitchen screen
+        if (opts.voidReason) {
+          await tx.sale.updateMany({ where: { id: saleId, kitchenStatus: { in: ['NEW', 'PREPARING', 'READY'] } }, data: { kitchenStatus: 'CANCELLED' } });
+        }
         await this.audit.record(tx, p, {
           action: opts.voidReason ? 'VOID' : 'REFUND', storeId: sale.storeId, entityType: 'sale', entityId: sale.receiptNo, approvedBy,
           summary: opts.voidReason
