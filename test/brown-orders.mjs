@@ -205,9 +205,22 @@ const pu = await call('POST', `/brown/orders/${no2}/status`, { key, body: { stat
 ok(pu.s === 200 && pu.j.status === 'collected' && pu.j.changed === true, 'picked up when ready: collected');
 ok((await call('POST', `/brown/orders/${no2}/status`, { key, body: { status: 'refunded' } })).s === 400, 'an unknown status is refused: 400');
 ok((await call('POST', '/brown/orders/NOPE-404/status', { key, body: { status: 'cancelled' } })).s === 404, 'status for an unknown order: 404');
+// staff void / refund a BROWN sale in Sales: BROWN is told too (order.status cancelled / refunded)
+const c7 = await place(order());
+const vd = await call('POST', `/sales/${c7.j.saleId}/void`, { token: admin, body: { reason: 'E2E void from Sales' } });
+ok(vd.s === 200 && vd.j.status === 'VOIDED', `staff void a BROWN sale in Sales (${vd.s} ${vd.j.status ?? JSON.stringify(vd.j.message ?? '')})`);
+ok((await call('GET', `/brown/orders/${c7.no}`, { key })).j.status === 'cancelled', 'BROWN reads the voided order as cancelled');
+const ks = (await call('GET', `/kitchen/orders?storeId=${pp01.id}`, { token: admin })).j;
+ok(!(ks.orders ?? ks).some((o) => o.id === c7.j.saleId), 'the voided order leaves the barista screen');
+const s2 = (await call('GET', `/sales/${b.j.saleId}`, { token: admin })).j;
+const rf = await call('POST', `/sales/${b.j.saleId}/refunds`, { token: admin, body: { items: s2.items.map((i) => ({ saleItemId: i.id, quantity: Number(i.quantity) })), method: s2.payments?.[0]?.method ?? 'E_WALLET', restock: false } });
+ok(rf.s === 201 || rf.s === 200, `staff refund a collected BROWN sale in Sales (${rf.s} ${JSON.stringify(rf.j.message ?? '')})`);
+ok((await call('GET', `/brown/orders/${no2}`, { key })).j.status === 'refunded', 'BROWN reads the refunded order as refunded');
 const d2 = (await call('GET', `/webhooks/${hook.j.id}/deliveries`, { token: admin })).j;
 const ev2 = (d2.data ?? d2).filter((x) => x.event === 'order.status').map((x) => x.payload?.data);
 ok(ev2.some((x) => x?.orderNo === no6 && x.status === 'cancelled') && ev2.some((x) => x?.orderNo === no2 && x.status === 'collected'), 'cancelled and collected are sent to BROWN as order.status webhooks');
+ok(ev2.some((x) => x?.orderNo === c7.no && x.status === 'cancelled'), 'a void in Sales is sent to BROWN as order.status cancelled');
+ok(ev2.some((x) => x?.orderNo === no2 && x.status === 'refunded'), 'a refund in Sales is sent to BROWN as order.status refunded');
 
 // clean up
 await call('DELETE', `/webhooks/${hook.j.id}`, { token: admin });

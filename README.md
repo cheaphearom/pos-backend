@@ -765,9 +765,10 @@ Send after payment, with the checkout's `orderNo` and `total`. The store, servic
 
 - `GET /api/v1/brown/orders/{orderNo}`: `status` is `received`, `preparing`, `ready`, `collected`, `cancelled` or
   `refunded`, with `queueNo`, `receiptNo`, `readyAt` and `collectedAt`.
-- Webhook event **`order.status`** (register BROWN's URL for it): sent when the order arrives and each time the
-  barista screen moves it. `data`: `{ orderNo, saleId, receiptNo, queueNo, status, kitchenStatus, store: { code, outletId }, readyAt, collectedAt }`.
-- After the barista has started, cancelling or refunding is done by staff from Sales (refund); BROWN then sees `refunded`.
+- Webhook event **`order.status`** (register BROWN's URL for it): sent when the order arrives, each time the
+  barista screen moves it, and when staff void (`cancelled`) or refund (`refunded`) the sale in Sales. `data`: `{ orderNo, saleId, receiptNo, queueNo, status, kitchenStatus, store: { code, outletId }, readyAt, collectedAt }`.
+- After the barista has started, cancelling or refunding is done by staff from Sales: a void sends `cancelled` and takes
+  the order off the barista screen, a refund sends `refunded`. (Any voided sale, not only BROWN, leaves the barista screen.)
 
 **Status from BROWN: `POST /api/v1/brown/orders/{orderNo}/status`**
 
