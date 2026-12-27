@@ -376,9 +376,16 @@ Each store is in one zone or none.
   be limited to some of the store's **kitchen stations** (`stationIds`); none = every kitchen ticket. Only a receipt
   printer can **open the cash drawer** after a cash sale.
 - A store's printers must have different names and different IP + port; the same IP may be used in another store.
-- **Two counters:** a store may have several receipt printers (e.g. Cashier 1 and Cashier 2, each with its cash drawer).
-  Each till picks its own on the POS (**Printer** button, kept on that computer): its receipts, cashier copies and
-  drawer go there (`printerId` on the print job). A till that chose none uses the first receipt printer by name.
+- **Two or more counters:** a store may have several receipt printers (e.g. Cashier 1 and Cashier 2, each with its cash
+  drawer) and one LOK Print app per counter PC. The Printers page shows **a card per POS** (each linked print app) with
+  its **Cashier printer** (`PATCH /printers/agents/{id}` `{ receiptPrinterId }`, managers; `print_agents.receipt_printer_id`).
+  Nobody sets anything on the till: the till asks LOK Print on the same PC who it is (`GET http://127.0.0.1:17800/whoami`
+  → `agentId`, store, PC name; no key), reads that PC's cashier printer (`GET /printers/agents/{id}/till`) and sends
+  `agentId` with its receipts, copies and reports, so they and the drawer go to that printer. Kitchen and drink tickets
+  ignore the PC and go to the station printers. A till that can't find LOK Print on its PC, or a PC with no cashier printer
+  set, prints on the store's first receipt printer by name and shows **"Till printer not set"** on the till.
+  Needs LOK Print 0.1.1+ and the till running in Chrome/Edge on the same PC (Chrome may ask once to allow access to
+  devices on the local network: click Allow). Deleting a printer clears it from the PCs that used it.
 - **Kitchen stations:** kitchen and drink tickets split by the store's kitchen stations (Stores → Kitchen stations).
   An item goes to the station named in its product's **Kitchen station** (`products.kitchen_station`, e.g. Hot Drink /
   Cold Drink), else to the station with its category. A station may have no categories. Set it on the product form,

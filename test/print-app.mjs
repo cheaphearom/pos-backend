@@ -121,8 +121,26 @@ for (let i = 0; i < 6; i++) await call('POST', '/printers/jobs', { token: cashie
 const both = await Promise.all([call('GET', '/print-agent/jobs?wait=0', { key }), call('GET', '/print-agent/jobs?wait=0', { key: key2 }), call('GET', '/print-agent/jobs?wait=0', { key }), call('GET', '/print-agent/jobs?wait=0', { key: key2 })]);
 const ids = both.flatMap((x) => x.j.map((y) => y.id));
 ok(ids.length === 9 && new Set(ids).size === 9, `two print apps asking at once share the 9 slips, none twice (${ids.length} handed out, ${new Set(ids).size} different)`);
-await call('DELETE', `/printers/agents/${pair2.j.agentId}`, { token: admin });
+
+// the Printers page sets each PC's cashier printer; the till on that PC sends its agentId and prints there
+ok((await call('PATCH', `/printers/agents/${pair2.j.agentId}`, { token: cashier, body: { receiptPrinterId: cash2.id } })).s === 403, 'a cashier cannot set a PC\'s cashier printer');
+ok((await call('PATCH', `/printers/agents/${pair2.j.agentId}`, { token: admin, body: { receiptPrinterId: bar.id } })).s === 400, 'a printer without Receipts cannot be a cashier printer');
+const setp = await call('PATCH', `/printers/agents/${pair2.j.agentId}`, { token: admin, body: { receiptPrinterId: rcpt.id } });
+ok(setp.s === 200 && setp.j.receiptPrinterId === rcpt.id, 'admin sets COUNTER-2 → PA Receipt');
+ok((await call('GET', `/printers/agents?storeId=${pp01.id}`, { token: admin })).j.find((a) => a.id === pair2.j.agentId).receiptPrinterId === rcpt.id, 'the Printers page shows it');
+const till2 = await call('GET', `/printers/agents/${pair2.j.agentId}/till`, { token: cashier });
+ok(till2.s === 200 && till2.j.name === 'COUNTER-2' && till2.j.receiptPrinter?.id === rcpt.id && !('keyHash' in till2.j), 'the till on COUNTER-2 finds its cashier printer (no key shown)');
+ok((await call('GET', `/printers/agents/${pair2.j.agentId}/till`, { token: mgrSR })).s === 403, 'another store cannot look it up');
+const r4 = await call('POST', '/printers/jobs', { token: cashier, body: { storeId: pp01.id, kind: 'RECEIPT', image: PNG, agentId: pair2.j.agentId, openDrawer: true } });
+ok(r4.s === 201 && r4.j.jobs[0].printerId === rcpt.id, 'a receipt from the till on COUNTER-2 goes to PA Receipt');
+const r5 = await call('POST', '/printers/jobs', { token: cashier, body: { storeId: pp01.id, kind: 'RECEIPT', image: PNG, agentId: pair.j.agentId } });
+ok(r5.s === 201 && r5.j.jobs[0].printerId === cash2.id, 'a PC with no cashier printer set falls back to the store\'s first (PA Cashier 2)');
+const k2 = await call('POST', '/printers/jobs', { token: cashier, body: { storeId: pp01.id, kind: 'KITCHEN', image: PNG, stationId: 'drinks', agentId: pair2.j.agentId } });
+ok(k2.s === 201 && k2.j.jobs.every((j) => j.printerId === bar.id), 'kitchen tickets ignore the PC: they go to the station printer');
+await call('PATCH', `/printers/agents/${pair2.j.agentId}`, { token: admin, body: { receiptPrinterId: cash2.id } });
 await call('DELETE', `/printers/${cash2.id}`, { token: admin });
+ok((await call('GET', `/printers/agents?storeId=${pp01.id}`, { token: admin })).j.find((a) => a.id === pair2.j.agentId).receiptPrinterId === null, 'deleting the printer clears the PC\'s cashier printer');
+await call('DELETE', `/printers/agents/${pair2.j.agentId}`, { token: admin });
 
 // unlink: the key stops working
 ok((await call('DELETE', `/printers/agents/${pair.j.agentId}`, { token: mgrSR })).s === 403, 'the SR01 manager cannot unlink a PP01 app');

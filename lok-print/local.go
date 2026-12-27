@@ -60,12 +60,52 @@ func (a *Agent) view() statusView {
 	return v
 }
 
+type whoamiView struct {
+	AgentID   string `json:"agentId"`
+	StoreCode string `json:"storeCode"`
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+}
+
+func (a *Agent) whoami() whoamiView {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return whoamiView{AgentID: a.cfg.AgentID, StoreCode: a.cfg.StoreCode, Name: a.cfg.Name, Version: Version}
+}
+
 // serveLocal runs the status page; if the port is busy (another copy running) it just logs.
 func (a *Agent) serveLocal() {
+	mux := a.localMux()
+	ln, err := net.Listen("tcp", LocalAddr)
+	if err != nil {
+		a.log.Printf("status page not started (%s): %s", LocalAddr, err)
+		return
+	}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+}
+
+// localMux serves the status page, its JSON and /whoami.
+func (a *Agent) localMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(a.view())
+	})
+	// /whoami tells the POS till on this PC which print app it runs next to, so the till prints receipts on this PC's
+	// cashier printer (set on the Printers page). Only ids and names: no key. Browsers ask first (CORS and
+	// Private Network Access preflight), so answer those too.
+	mux.HandleFunc("/whoami", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Private-Network", "true")
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(a.whoami())
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -75,13 +115,7 @@ func (a *Agent) serveLocal() {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, statusHTML(a.view()))
 	})
-	ln, err := net.Listen("tcp", LocalAddr)
-	if err != nil {
-		a.log.Printf("status page not started (%s): %s", LocalAddr, err)
-		return
-	}
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() { _ = srv.Serve(ln) }()
+	return mux
 }
 
 func statusHTML(v statusView) string {
