@@ -28,6 +28,8 @@ Till / tablet ──► AWS server (print queue per store) ──► LOK Print o
    `LOK-Print-<version>-windows.zip`, right-click **install.bat → Run as administrator**, type the code.
 3. It installs to `C:\Program Files\LOKPrint`, starts the **LOK Print** service (starts with Windows, restarts
    itself after a crash) and opens the status page <http://127.0.0.1:17800>.
+   The POS till on the same PC asks <http://127.0.0.1:17800/whoami> which print app it runs next to (ids and the PC
+   name only, never the key), so its receipts go to the cashier printer set for this PC on the Printers page.
 4. On the Printers page the store shows **Print app: online**; press **Test print** on each printer.
 
 Windows may show "Windows protected your PC" (the program is not code-signed): **More info → Run anyway**.

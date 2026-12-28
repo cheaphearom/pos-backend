@@ -1796,8 +1796,10 @@ model Printer {
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
-  store Store      @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  jobs  PrintJob[]
+  store      Store        @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  jobs       PrintJob[]
+  /// Print apps (PCs) whose till prints its receipts here
+  tillAgents PrintAgent[]
 
   @@unique([storeId, name])
   @@unique([storeId, host, port])
@@ -1807,20 +1809,24 @@ model Printer {
 /// The LOK Print app on a store PC. It collects the store's print jobs and sends them to the printers by IP.
 /// It signs in with its own key (only the hash is kept), never with a staff password.
 model PrintAgent {
-  id         String    @id @default(uuid()) @db.Uuid
-  storeId    String    @map("store_id") @db.Uuid
+  id               String    @id @default(uuid()) @db.Uuid
+  storeId          String    @map("store_id") @db.Uuid
   /// The PC's name, e.g. COUNTER-PC
-  name       String    @db.VarChar(80)
-  keyHash    String    @unique @map("key_hash") @db.VarChar(64)
-  version    String?   @db.VarChar(30)
-  os         String?   @db.VarChar(60)
-  lastSeenAt DateTime? @map("last_seen_at")
-  lastIp     String?   @map("last_ip") @db.VarChar(64)
-  createdAt  DateTime  @default(now()) @map("created_at")
+  name             String    @db.VarChar(80)
+  keyHash          String    @unique @map("key_hash") @db.VarChar(64)
+  version          String?   @db.VarChar(30)
+  os               String?   @db.VarChar(60)
+  lastSeenAt       DateTime? @map("last_seen_at")
+  lastIp           String?   @map("last_ip") @db.VarChar(64)
+  /// The cashier printer of the till on this PC (receipts, cash drawer, reports); null = the store's first receipt printer
+  receiptPrinterId String?   @map("receipt_printer_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at")
 
-  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  store          Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  receiptPrinter Printer? @relation(fields: [receiptPrinterId], references: [id], onDelete: SetNull)
 
   @@index([storeId])
+  @@index([receiptPrinterId])
   @@map("print_agents")
 }
 

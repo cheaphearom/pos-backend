@@ -11,7 +11,7 @@
  * - A failed slip is offered again after 5 s, and a job the app took but did not answer within 2 minutes is offered
  *   again; after 3 tries it is marked failed.
  */
-import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Injectable, NotFoundException, Optional, Param, ParseUUIDPipe, Post, Query, Req, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Injectable, NotFoundException, Optional, Param, ParseUUIDPipe, Patch, Post, Query, Req, UnauthorizedException } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { PrintJobKind, PrintJobStatus, Prisma, Role } from '@prisma/client';
@@ -77,6 +77,11 @@ export class AgentStatusDto {
   @IsArray() @ArrayMaxSize(50) @ValidateNested({ each: true }) @Type(() => PrinterStatusDto)
   printers: PrinterStatusDto[];
 }
+class AgentPrinterDto {
+  /** A receipt printer of the same store; null = the store's first receipt printer */
+  @IsOptional() @IsUUID() receiptPrinterId?: string | null;
+}
+
 export class JobResultDto {
   @IsBoolean() ok: boolean;
   @IsOptional() @IsString() @Length(0, 200) error?: string;
@@ -88,6 +93,8 @@ export class NewJobDto {
   @IsString() @Length(20, Math.ceil(MAX_IMAGE * 4 / 3) + 4) image: string;
   /** A chosen printer; otherwise the store's receipt printer (receipts, copies, reports) or kitchen printers */
   @IsOptional() @IsUUID() printerId?: string;
+  /** The print app on the till's PC: receipts go to that PC's cashier printer (set on the Printers page) */
+  @IsOptional() @IsUUID() agentId?: string;
   /** Kitchen tickets: the station (from the store's kitchen stations) */
   @IsOptional() @IsString() @Length(1, 40) stationId?: string;
   /** A cash sale: the receipt printer opens its cash drawer if it is set to */
@@ -142,9 +149,38 @@ export class PrintJobsController {
     const rows = await this.prisma.printAgent.findMany({
       where: storeId ? { storeId } : p.storeIds === 'ALL' ? {} : { storeId: { in: p.storeIds } },
       orderBy: [{ storeId: 'asc' }, { createdAt: 'asc' }],
-      select: { id: true, storeId: true, name: true, version: true, os: true, lastSeenAt: true, lastIp: true, createdAt: true },
+      select: { id: true, storeId: true, name: true, version: true, os: true, lastSeenAt: true, lastIp: true, createdAt: true, receiptPrinterId: true },
     });
     return rows.map((a) => ({ ...a, online: !!a.lastSeenAt && Date.now() - a.lastSeenAt.getTime() < ONLINE_MS }));
+  }
+
+  /** Sets the cashier printer of the till on this print app's PC (null = the store's first receipt printer) */
+  @Roles(Role.STORE_MANAGER)
+  @Patch('agents/:id')
+  async setAgent(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AgentPrinterDto) {
+    const a = await this.prisma.printAgent.findUnique({ where: { id }, select: { storeId: true, name: true, store: { select: { code: true } } } });
+    if (!a) throw new NotFoundException('Print app not found');
+    assertStoreAccess(p, a.storeId);
+    let printerName = "the store's first receipt printer";
+    if (dto.receiptPrinterId) {
+      const pr = await this.prisma.printer.findFirst({ where: { id: dto.receiptPrinterId, storeId: a.storeId }, select: { name: true, receipts: true } });
+      if (!pr) throw new BadRequestException('That printer is not in this store');
+      if (!pr.receipts) throw new BadRequestException(`"${pr.name}" does not print receipts: tick Receipts on it first`);
+      printerName = pr.name;
+    }
+    const row = await this.prisma.printAgent.update({ where: { id }, data: { receiptPrinterId: dto.receiptPrinterId ?? null }, select: { id: true, receiptPrinterId: true } });
+    this.audit.add(p, { action: 'PRINT_APP_CHANGED', storeId: a.storeId, entityType: 'print_agent', entityId: id, summary: `Till on "${a.name}" (${a.store.code}) prints receipts on ${printerName}` });
+    return row;
+  }
+
+  /** For the till: which print app (PC) it runs on and that PC's cashier printer. Any signed-in user of the store. */
+  @Get('agents/:id/till')
+  async tillAgent(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    const a = await this.prisma.printAgent.findUnique({ where: { id }, select: { id: true, storeId: true, name: true, receiptPrinter: { select: { id: true, name: true, isActive: true, receipts: true } } } });
+    if (!a) throw new NotFoundException('Print app not found');
+    assertStoreAccess(p, a.storeId);
+    const pr = a.receiptPrinter && a.receiptPrinter.isActive && a.receiptPrinter.receipts ? { id: a.receiptPrinter.id, name: a.receiptPrinter.name } : null;
+    return { id: a.id, storeId: a.storeId, name: a.name, receiptPrinter: pr };
   }
 
   /** Unlinks a print app: its key stops working at once */
@@ -241,7 +277,12 @@ export class PrintJobsController {
       const all = await this.prisma.printer.findMany({ where: { ...where, kitchen: true }, orderBy: { name: 'asc' } });
       return all.filter((pr) => !pr.stationIds.length || (!!dto.stationId && pr.stationIds.includes(dto.stationId)));
     }
-    // receipts, copies and reports: the first receipt printer (stores with two counters choose one with printerId)
+    // receipts, copies and reports: the cashier printer of the till's PC, else the store's first receipt printer
+    if (dto.agentId) {
+      const a = await this.prisma.printAgent.findFirst({ where: { id: dto.agentId, storeId: dto.storeId }, select: { receiptPrinter: true } });
+      const pr = a?.receiptPrinter;
+      if (pr && pr.isActive && pr.receipts) return [pr];
+    }
     const first = await this.prisma.printer.findFirst({ where: { ...where, receipts: true }, orderBy: { name: 'asc' } });
     return first ? [first] : [];
   }
