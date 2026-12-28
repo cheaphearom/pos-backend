@@ -88,6 +88,10 @@ export class CreateStoreDto {
   @IsOptional() @IsBoolean()
   printKitchenOnPay?: boolean;
 
+  /** Kitchen / bar tickets print with the till's Send order button (only the changes); what is left prints when the sale completes */
+  @IsOptional() @IsBoolean()
+  printKitchenOnSend?: boolean;
+
   /** Kitchen / bar tickets: one slip per item (each cup), numbered across the order (1/3, 2/3, 3/3) */
   @IsOptional() @IsBoolean()
   kitchenPerItem?: boolean;
