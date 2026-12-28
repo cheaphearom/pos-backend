@@ -394,6 +394,11 @@ Each store is in one zone or none.
 - **One slip per item** (Stores → *One slip per item*, `stores.kitchen_per_item`): each item (each cup; 2 x Iced Latte =
   2 slips) prints on its own slip at its station's printer, numbered across the order, e.g. Cold Drink prints 1/3 and
   2/3, Hot Drink prints 3/3, so staff know how many items the order has. Items in no station are not printed or counted.
+- **When kitchen tickets print** (Stores → *Kitchen / bar tickets print*): **After the sale** (default), **When Pay is
+  pressed** (`stores.print_kitchen_on_pay`: the whole order before payment, again marked UPDATED if it changed), or with
+  the till's **Send order button** (`stores.print_kitchen_on_send`): each press prints only what the kitchen doesn't have
+  yet (marked ADD) and CANCEL lines for items taken off; nothing new = nothing printed. When the sale completes, anything
+  never sent prints then (marked paid), so the kitchen never misses an order; the full order is not printed again.
 - `GET /printers?storeId=` for everyone with access to the store (the till needs the list); `POST`, `PATCH /printers/:id`
   and `DELETE /printers/:id` for store managers (their stores), admins and super admins. Changes are in the audit log.
 - The browser cannot open a printer's IP, so these printers are used by the store's print app, **LOK Print**. Until it
