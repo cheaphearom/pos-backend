@@ -8,7 +8,9 @@
  * manager PIN, and that is recorded here. Managers see, per till, every number that never arrived, is not waiting and
  * was not deleted with a PIN.
  */
-import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, Injectable, Module, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, Injectable, Module, NotFoundException, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { randomBytes } from 'crypto';
+import { sha256 } from '../auth/auth.service';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Prisma, Role } from '@prisma/client';
 import { Type } from 'class-transformer';
@@ -101,6 +103,20 @@ export class VoidHeldDto {
   /** From POST /approvals with action VOID_HELD */
   @IsUUID()
   approvalId: string;
+}
+
+/** A manager sets this device up as a till for one store (then it shows the PIN screen) */
+export class SetUpTillDto {
+  /** The till's own id (pos.tillId on the device) */
+  @IsUUID()
+  tillId: string;
+
+  @IsUUID()
+  storeId: string;
+
+  /** e.g. "Counter 1" */
+  @IsString() @MinLength(1) @MaxLength(80)
+  name: string;
 }
 
 export class TillsQueryDto {
@@ -206,6 +222,46 @@ export class TillsService {
     });
   }
 
+  /**
+   * PIN sign-in: set this device up as a till for the store. Returns a secret token, shown once, that the device keeps;
+   * setting the same device up again gives it a new token (the old one stops working).
+   */
+  async setUp(p: Principal, dto: SetUpTillDto) {
+    if (p.kind !== 'user') throw new ForbiddenException('A manager sets up tills');
+    assertStoreAccess(p, dto.storeId);
+    const store = await this.prisma.store.findUnique({ where: { id: dto.storeId }, select: { id: true, code: true, name: true, isActive: true } });
+    if (!store?.isActive) throw new BadRequestException('Store not found or inactive');
+    const cur = await this.prisma.till.findUnique({ where: { id: dto.tillId }, select: { storeId: true } });
+    if (cur && cur.storeId !== dto.storeId) assertStoreAccess(p, cur.storeId);
+    const token = randomBytes(32).toString('base64url');
+    const now = new Date();
+    const data = { storeId: dto.storeId, name: dto.name.trim(), tokenHash: sha256(token), setUpAt: now, setUpByName: p.name, revokedAt: null, lastSeenAt: now };
+    const till = await this.prisma.till.upsert({ where: { id: dto.tillId }, create: { id: dto.tillId, code: tillCode(dto.tillId), ...data }, update: data });
+    this.audit.add(p, { action: 'TILL_SET_UP', storeId: store.id, entityType: 'till', entityId: till.id, summary: `${p.name} set up till "${till.name}" (${till.code}) for ${store.code} PIN sign-in` });
+    return { token, till: { id: till.id, code: till.code, name: till.name }, store: { id: store.id, code: store.code, name: store.name } };
+  }
+
+  /** Devices set up as tills (PIN sign-in), newest use first. */
+  async setUpList(p: Principal, q: TillsQueryDto) {
+    if (q.storeId) assertStoreAccess(p, q.storeId);
+    const rows = await this.prisma.till.findMany({
+      where: { tokenHash: { not: null }, revokedAt: null, ...(q.storeId ? { storeId: q.storeId } : p.storeIds === 'ALL' ? {} : { storeId: { in: p.storeIds } }) },
+      include: { store: { select: { id: true, code: true, name: true } } },
+      orderBy: { lastSeenAt: 'desc' },
+    });
+    return rows.map((t) => ({ id: t.id, code: t.code, name: t.name, store: t.store, setUpAt: t.setUpAt, setUpByName: t.setUpByName, lastSeenAt: t.lastSeenAt, lastUserName: t.lastUserName }));
+  }
+
+  /** Remove a till (e.g. a lost tablet): its token stops working at once. People already signed in there are not signed out. */
+  async remove(p: Principal, id: string) {
+    const till = await this.prisma.till.findUnique({ where: { id }, include: { store: { select: { code: true } } } });
+    if (!till || !till.tokenHash) throw new NotFoundException('Till not found');
+    assertStoreAccess(p, till.storeId);
+    await this.prisma.till.update({ where: { id }, data: { tokenHash: null, revokedAt: new Date() } });
+    this.audit.add(p, { action: 'TILL_REMOVED', storeId: till.storeId, entityType: 'till', entityId: id, summary: `${p.name} removed till "${till.name ?? till.code}" from ${till.store.code} PIN sign-in` });
+    return { ok: true };
+  }
+
   /** Per till: numbers used, arrived, waiting, deleted, and the ones missing. */
   async check(p: Principal, q: TillsQueryDto) {
     if (q.storeId) assertStoreAccess(p, q.storeId);
@@ -265,6 +321,28 @@ export class TillsController {
   @HttpCode(200)
   voidHeld(@CurrentPrincipal() p: Principal, @Body() dto: VoidHeldDto) {
     return this.tills.voidHeld(p, dto);
+  }
+
+  /** Set this device up as a till for PIN sign-in. Store managers. */
+  @Roles(Role.STORE_MANAGER)
+  @Post('setup')
+  setUp(@CurrentPrincipal() p: Principal, @Body() dto: SetUpTillDto) {
+    return this.tills.setUp(p, dto);
+  }
+
+  /** Devices set up as tills. Store managers. */
+  @Roles(Role.STORE_MANAGER)
+  @Get('setup')
+  setUpList(@CurrentPrincipal() p: Principal, @Query() q: TillsQueryDto) {
+    return this.tills.setUpList(p, q);
+  }
+
+  /** Remove a set-up till (lost or replaced device). Store managers. */
+  @Roles(Role.STORE_MANAGER)
+  @Post(':id/remove')
+  @HttpCode(200)
+  remove(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return this.tills.remove(p, id);
   }
 
   /** Offline sales check per till, for managers. */

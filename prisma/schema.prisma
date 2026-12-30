@@ -330,7 +330,8 @@ model PartnerPayout {
 
 model User {
   id              String    @id @default(uuid()) @db.Uuid
-  email           String    @unique @db.VarChar(150)
+  /// Empty for a PIN-only cashier (signs in on a till with name + PIN, never on the portal)
+  email           String?   @unique @db.VarChar(150)
   passwordHash    String    @map("password_hash")
   fullName        String    @map("full_name") @db.VarChar(150)
   phone           String?   @db.VarChar(30)
@@ -339,6 +340,11 @@ model User {
   lastLoginAt     DateTime? @map("last_login_at")
   /// Managers: PIN typed on a cashier's POS to approve a big discount, refund or void
   approvalPinHash String?   @map("approval_pin_hash")
+  /// Cashiers and managers: 4-digit PIN typed on a set-up till to sign in (tap name, then PIN)
+  pinHash         String?   @map("pin_hash")
+  /// Wrong PINs in a row; 5 locks PIN sign-in for 5 minutes (pinLockedUntil)
+  pinFailures     Int       @default(0) @map("pin_failures")
+  pinLockedUntil  DateTime? @map("pin_locked_until")
   /// ADMIN only: the owner areas a super admin allows (src/common/permissions.ts)
   permissions     String[]  @default([])
   /// STORE_MANAGER only: zone names (stores.zone) whose stores this manager opens, now and later
@@ -1662,6 +1668,13 @@ model Till {
   waitingTotal  Decimal   @default(0) @map("waiting_total") @db.Decimal(14, 2)
   /// Set when the till reported a lower number than before (its browser data was cleared or changed)
   counterBackAt DateTime? @map("counter_back_at")
+  /// PIN sign-in: a manager set this device up as a till for the store (name, e.g. "Counter 1"). Only set-up tills
+  /// show the PIN screen; the device keeps a secret token, stored here as sha256. Removed = revokedAt set.
+  name          String?   @db.VarChar(80)
+  tokenHash     String?   @unique @map("token_hash") @db.VarChar(64)
+  setUpAt       DateTime? @map("set_up_at")
+  setUpByName   String?   @map("set_up_by_name") @db.VarChar(150)
+  revokedAt     DateTime? @map("revoked_at")
   createdAt     DateTime  @default(now()) @map("created_at")
 
   store    Store            @relation(fields: [storeId], references: [id])
@@ -1996,3 +2009,4 @@ model ApiLog {
   @@index([orderNo])
   @@map("api_logs")
 }
+

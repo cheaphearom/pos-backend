@@ -9,7 +9,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentPrincipal, Public, Roles } from '../common/decorators';
 import { Principal } from '../common/principal';
-import { ChangePasswordDto, LoginDto, RefreshDto } from './auth.dto';
+import { ChangePasswordDto, ChangePinDto, LoginDto, PinLoginDto, RefreshDto, TillTokenDto } from './auth.dto';
 import { AuthService } from './auth.service';
 import { DOCS_COOKIE, docsCookieOptions, signDocsToken } from './docs-access';
 
@@ -28,6 +28,24 @@ export class AuthController {
   @HttpCode(200)
   login(@Body() dto: LoginDto) {
     return this.auth.login(dto.email, dto.password);
+  }
+
+  /** PIN screen on a set-up till: its store and the people who can sign in there. */
+  @Public()
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Post('till')
+  @HttpCode(200)
+  till(@Body() dto: TillTokenDto) {
+    return this.auth.tillInfo(dto.tillToken);
+  }
+
+  /** Sign in on a set-up till with your name and 4-digit PIN. */
+  @Public()
+  @Throttle({ default: { limit: 20, ttl: 60_000 } }) // slow down PIN guessing (each person also locks after 5 wrong PINs)
+  @Post('pin-login')
+  @HttpCode(200)
+  pinLogin(@Body() dto: PinLoginDto) {
+    return this.auth.pinLogin(dto.tillToken, dto.userId, dto.pin);
   }
 
   /** Exchange a refresh token for a new token pair. */
@@ -58,6 +76,14 @@ export class AuthController {
   @Audit('PASSWORD_CHANGED', () => ({ entityType: 'user', summary: 'Changed their own password' }))
   changePassword(@CurrentPrincipal() p: Principal, @Body() dto: ChangePasswordDto) {
     return this.auth.changePassword(p.id, dto.currentPassword, dto.newPassword);
+  }
+
+  @ApiBearerAuth()
+  @Post('change-pin')
+  @HttpCode(204)
+  @Audit('PIN_CHANGED', () => ({ entityType: 'user', summary: 'Changed their own till PIN' }))
+  changePin(@CurrentPrincipal() p: Principal, @Body() dto: ChangePinDto) {
+    return this.auth.changePin(p.id, dto.currentPin, dto.newPin);
   }
 
   /** Opens the API docs (/docs) in this browser for 1 hour: sets an HttpOnly cookie. Super admins only. */

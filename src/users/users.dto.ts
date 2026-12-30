@@ -7,11 +7,17 @@ import { ADMIN_PERMISSION_KEYS } from '../common/permissions';
 import { PageQueryDto } from '../common/pagination';
 
 export class CreateUserDto {
-  @IsEmail()
-  email: string;
+  /** Needed to sign in on the portal; a cashier may have none and sign in on tills with a PIN only */
+  @IsOptional() @IsEmail()
+  email?: string;
 
-  @IsString() @MinLength(8)
-  password: string;
+  /** Needed with an email */
+  @IsOptional() @IsString() @MinLength(8)
+  password?: string;
+
+  /** 4-digit PIN for signing in on a set-up till (cashiers and store managers); "" clears it */
+  @IsOptional() @Matches(/^(\d{4})?$/, { message: 'PIN must be 4 digits' })
+  pin?: string;
 
   @IsString() @MaxLength(150)
   fullName: string;

@@ -41,17 +41,17 @@ export class UsersController {
   @Post()
   async create(@CurrentPrincipal() p: Principal, @Body() dto: CreateUserDto) {
     const u: any = await this.users.create(p, dto);
-    this.audit.add(p, { action: 'USER_CREATED', entityType: 'user', entityId: u.id, summary: `User ${u.email} created as ${u.role}`, details: { role: u.role, storeIds: dto.storeIds } });
+    this.audit.add(p, { action: 'USER_CREATED', entityType: 'user', entityId: u.id, summary: `User ${u.email ?? u.fullName} created as ${u.role}${dto.pin ? ' with a till PIN' : ''}`, details: { role: u.role, storeIds: dto.storeIds } });
     return u;
   }
 
   @Patch(':id')
   async update(@CurrentPrincipal() p: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateUserDto) {
     const u: any = await this.users.update(p, id, dto);
-    const { password, ...safe } = dto as any;
+    const { password, pin, ...safe } = dto as any;
     this.audit.add(p, {
       action: 'USER_CHANGED', entityType: 'user', entityId: id,
-      summary: `User ${u.email}: ${Object.keys(safe).join(', ') || 'no fields'}${password ? ', password reset' : ''}`, details: safe,
+      summary: `User ${u.email ?? u.fullName}: ${Object.keys(safe).join(', ') || 'no fields'}${password ? ', password reset' : ''}${pin !== undefined ? (pin ? ', till PIN set' : ', till PIN removed') : ''}`, details: safe,
     });
     return u;
   }
