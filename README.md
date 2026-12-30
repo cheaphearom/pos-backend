@@ -423,6 +423,30 @@ printers (raw ESC/POS on port 9100): it cuts the paper and opens the cash drawer
   (seen in the last 90 s) and each printer reachable or the error.
 - Tests: `npm run test:print-app` (API, two apps included), `node test/kitchen-station.mjs` (station per product), `cd lok-print && go test ./... && node test/e2e.mjs` (app against fake printers).
 
+## Cashier PIN sign-in (tills)
+
+Cashiers don't sign in with email on the till: they **tap their name and type a 4-digit PIN**, on a device a manager
+set up as a till.
+
+- **Set up a till once:** a manager signs in on the PC or tablet, opens the POS for the store and taps
+  **Set up as till** (name it, e.g. "Counter 1"). The device gets a secret token (`POST /tills/setup`); from then on the
+  login page shows the **PIN screen** for that store. A PIN only works on a set-up till, never from any browser.
+- **PIN screen:** the store's cashiers and store managers who have a PIN, as buttons (`POST /auth/till`). Tap a name,
+  type the PIN (`POST /auth/pin-login`). **5 wrong PINs** in a row lock that person's PIN sign-in for **5 minutes**;
+  a manager resetting the PIN unlocks it. "Sign in with email instead" is still there for managers.
+- **PINs:** a manager sets or resets them on the **Users** page (4 digits). A cashier changes their own by tapping their
+  name on the till (`POST /auth/change-pin`). Managers can have a PIN too; admins and super admins use email.
+- **No email needed for cashiers:** a cashier can be created with just a name and PIN. They sign in on tills only, never
+  on the portal. Managers and admins always need an email and password.
+- **Lock:** the **Lock** button (or **5 minutes** with no tap or key press, never during a payment) goes back to the PIN
+  screen. A sale that is open is put **on hold** under that cashier's name, so the next cashier starts empty. Each
+  cashier keeps their own shift.
+- **Tills page:** lists the set-up devices (store, last used, by whom) with **Remove** for a lost or replaced device:
+  its token stops working at once (`POST /tills/:id/remove`).
+- **Offline:** PIN sign-in needs a connection. A till that is already signed in keeps selling offline as before.
+
+Test: `npm run test:pin-login` (API) and `node test/pin-login.e2e.cjs` in pos-frontend (browser).
+
 ## Generate users (one click)
 
 `POST /users/generate` makes new accounts for many stores at once: each chosen store gets **1 store manager and

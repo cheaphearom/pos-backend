@@ -3,6 +3,7 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { Prisma, Role } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { randomBytes } from 'crypto';
 import { pageArgs, toPage } from '../common/pagination';
 import { assertStoreAccess, hasPermission, Principal } from '../common/principal';
 import { PrismaService } from '../prisma/prisma.service';
@@ -10,7 +11,7 @@ import { CreateUserDto, GenerateUsersDto, UpdateUserDto, UserQueryDto } from './
 import { managerZones } from '../zones/zones.module';
 
 const userSelect = {
-  id: true, email: true, fullName: true, phone: true, role: true, isActive: true, permissions: true,
+  id: true, email: true, fullName: true, phone: true, role: true, isActive: true, permissions: true, pinHash: true, pinLockedUntil: true,
   lastLoginAt: true, createdAt: true,
   stores: { select: { store: { select: { id: true, code: true, name: true } } } },
   zones: true,
@@ -54,10 +55,13 @@ export class UsersService {
     this.assertCanManage(p, dto.role, storeIds);
     const zones = dto.role === Role.STORE_MANAGER ? await managerZones(this.prisma, dto.zones ?? []) : [];
     if (dto.permissions?.length && (p.role !== Role.SUPER_ADMIN || dto.role !== Role.ADMIN)) throw new ForbiddenException('Only a super admin gives permissions, and only to admins');
+    checkSignIn(dto.role, dto.email, !!dto.password, !!dto.pin);
     const user = await this.prisma.user.create({
       data: {
-        email: dto.email.toLowerCase(),
-        passwordHash: await bcrypt.hash(dto.password, 10),
+        email: dto.email ? dto.email.toLowerCase() : null,
+        // a PIN-only cashier gets a random password nobody knows (they never sign in on the portal)
+        passwordHash: await bcrypt.hash(dto.password || randomBytes(24).toString('base64url'), 10),
+        ...(dto.pin && { pinHash: await bcrypt.hash(dto.pin, 10) }),
         fullName: dto.fullName,
         phone: dto.phone,
         role: dto.role,
@@ -84,7 +88,7 @@ export class UsersService {
     if (!stores.length) throw new BadRequestException('No active store to make users for');
     stores.forEach((s) => this.assertCanManage(p, Role.STORE_MANAGER, [s.id]));
     const me = await this.prisma.user.findUniqueOrThrow({ where: { id: p.id }, select: { email: true } });
-    const domain = (dto.emailDomain || me.email.split('@')[1]).toLowerCase();
+    const domain = (dto.emailDomain || me.email?.split('@')[1] || 'pos.local').toLowerCase();
     const [managerHash, cashierHash] = await Promise.all([bcrypt.hash(dto.managerPassword, 10), bcrypt.hash(dto.cashierPassword, 10)]);
 
     const plan: { storeId: string; storeCode: string; storeName: string; role: Role; email: string; fullName: string }[] = [];
@@ -123,6 +127,7 @@ export class UsersService {
       throw new ForbiddenException('You cannot deactivate yourself or change your own role');
     }
     if (dto.permissions !== undefined && p.role !== Role.SUPER_ADMIN) throw new ForbiddenException('Only a super admin changes permissions');
+    checkSignIn(role, dto.email ?? existing.email, !!dto.password || !!existing.email, dto.pin !== undefined ? !!dto.pin : !!existing.pinHash);
     if (dto.zones?.length && role !== Role.STORE_MANAGER) throw new BadRequestException('Only store managers are given zones');
     const zones = dto.zones ? await managerZones(this.prisma, dto.zones) : undefined;
 
@@ -146,6 +151,8 @@ export class UsersService {
           ...(role === Role.STORE_MANAGER ? (zones !== undefined && { zones }) : { zones: [] }),
           isActive: dto.isActive,
           ...(dto.password && { passwordHash: await bcrypt.hash(dto.password, 10) }),
+          // a manager sets or resets the PIN (also unlocks it); "" removes it
+          ...(dto.pin !== undefined && { pinHash: dto.pin ? await bcrypt.hash(dto.pin, 10) : null, pinFailures: 0, pinLockedUntil: null }),
         },
         select: userSelect,
       });
@@ -179,6 +186,15 @@ export class UsersService {
 /** Super admins and admins work in every store (no store list). */
 const allStores = (role: Role) => role === Role.SUPER_ADMIN || role === Role.ADMIN;
 
-function flatten<T extends { stores: { store: unknown }[] }>(u: T) {
-  return { ...u, stores: u.stores.map((s) => s.store) };
+function flatten<T extends { stores: { store: unknown }[]; pinHash?: string | null; pinLockedUntil?: Date | null }>(u: T) {
+  const { pinHash, pinLockedUntil, ...rest } = u;
+  return { ...rest, hasPin: !!pinHash, pinLocked: !!pinLockedUntil && pinLockedUntil > new Date(), stores: u.stores.map((s) => s.store) };
+}
+
+/** Who can have no email: cashiers that sign in on tills with a PIN only. Everyone else needs email + password. */
+function checkSignIn(role: Role, email: string | null | undefined, hasPassword: boolean, hasPin: boolean) {
+  if (!email && role !== Role.CASHIER) throw new BadRequestException('Managers and admins need an email to sign in on the portal');
+  if (email && !hasPassword) throw new BadRequestException('Give a password (at least 8 characters) with the email');
+  if (!email && !hasPin) throw new BadRequestException('A cashier without an email needs a 4-digit PIN');
+  if (hasPin && role !== Role.CASHIER && role !== Role.STORE_MANAGER) throw new BadRequestException('Only cashiers and store managers sign in on tills with a PIN');
 }
