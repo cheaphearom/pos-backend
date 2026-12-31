@@ -41,7 +41,7 @@ const ZERO = D(0);
 export const SALES_EXPORT_MAX = 10_000;
 
 const receiptInclude = {
-  store: { select: { id: true, code: true, name: true, address: true, phone: true, currency: true, khrRate: true } },
+  store: { select: { id: true, code: true, name: true, address: true, phone: true, currency: true, khrRate: true, receiptCompany: true, receiptCompanyKm: true, vatTin: true, receiptAddress: true, isFranchise: true } },
   cashier: { select: { id: true, fullName: true } },
   customer: { select: { id: true, code: true, name: true, phone: true, points: true } },
   items: { orderBy: { lineNo: 'asc' }, include: { promotion: { select: { id: true, name: true } } } },
