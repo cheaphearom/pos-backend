@@ -447,6 +447,26 @@ set up as a till.
 
 Test: `npm run test:pin-login` (API) and `node test/pin-login.e2e.cjs` in pos-frontend (browser).
 
+## Receipt format (tax / GDT)
+
+Receipts follow the tax office (GDT) format. Set it on **Stores → edit store → Receipt header**:
+
+| Field | Printed |
+|---|---|
+| Company name (patent), English and Khmer | At the top. For a **franchise store**, the franchisee's company |
+| VAT TIN | Under the company name, labelled "លេខអត្តសញ្ញាណកម្ម អតប VAT TIN" |
+| Address on the patent | Under the VAT TIN (empty = the store address) |
+| Store name | Under the address (the branch) |
+| Store address + phone | At the bottom, when the patent address is different |
+
+- Receipt numbers already carry the store code: `PP01-00000012`.
+- Labels print in Khmer and English (receipt no., date, cashier, subtotal, tax, total, change…); item names stay as they are.
+- No logo is printed.
+- **Copy to other stores…** copies the company name, Khmer name, VAT TIN and patent address to the stores you pick, so all BROWN-owned stores are set at once. Franchise stores are not offered: they keep their own details.
+- A store with no company name prints as before (store name, address, phone at the top).
+
+Test: `node test/receipt-gdt.e2e.cjs` in pos-frontend.
+
 ## Generate users (one click)
 
 `POST /users/generate` makes new accounts for many stores at once: each chosen store gets **1 store manager and

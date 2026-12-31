@@ -84,6 +84,13 @@ model Store {
   name       String  @db.VarChar(150)
   address    String?
   phone      String? @db.VarChar(30)
+  /// Receipt header (tax / GDT): company name as on the patent (English, Khmer), VAT TIN and the patent address.
+  /// A franchise store holds the franchisee's details. Empty address = the store address above.
+  receiptCompany   String?  @map("receipt_company") @db.VarChar(150)
+  receiptCompanyKm String?  @map("receipt_company_km") @db.VarChar(150)
+  vatTin           String?  @map("vat_tin") @db.VarChar(30)
+  receiptAddress   String?  @map("receipt_address")
+  isFranchise      Boolean  @default(false) @map("is_franchise")
   currency   String  @default("USD") @db.VarChar(3)
   taxRate    Decimal @default(0) @map("tax_rate") @db.Decimal(5, 4) // 0.1000 = 10%
   receiptSeq Int     @default(0) @map("receipt_seq") // last used receipt number

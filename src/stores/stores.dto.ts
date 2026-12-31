@@ -31,6 +31,26 @@ export class CreateStoreDto {
   @IsOptional() @IsString() @MaxLength(30)
   phone?: string;
 
+  /** Receipt header: company name as on the patent (the franchisee's for a franchise store) */
+  @IsOptional() @IsString() @MaxLength(150)
+  receiptCompany?: string | null;
+
+  /** The same company name in Khmer */
+  @IsOptional() @IsString() @MaxLength(150)
+  receiptCompanyKm?: string | null;
+
+  /** VAT TIN printed on receipts, e.g. L001-104000002 */
+  @IsOptional() @IsString() @MaxLength(30)
+  vatTin?: string | null;
+
+  /** Address on the patent; empty = the store address */
+  @IsOptional() @IsString() @MaxLength(500)
+  receiptAddress?: string | null;
+
+  /** A franchise store: the receipt shows the franchisee's company, VAT TIN and patent address */
+  @IsOptional() @IsBoolean()
+  isFranchise?: boolean;
+
   /** This store's id in the BROWN system (idoutlet), e.g. 820161780837506397. Used by the menu sync. */
   @IsOptional() @ValidateIf((_, v) => v !== null && v !== '') @IsString() @MaxLength(50)
   externalId?: string | null;
